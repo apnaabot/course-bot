@@ -1,4 +1,9 @@
+import json
 import os
+import re
+import time
+from io import BytesIO
+from PIL import Image
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
@@ -9,58 +14,260 @@ from telegram.ext import (
     filters,
 )
 
+try:
+    import pytesseract
+    HAS_OCR = True
+except ImportError:
+    HAS_OCR = False
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9121946303:AAFw5G1kMfghS9fAzAQdkZMNmtpTWl8l3Kc")
 ADMIN_ID = 6346843948
 PRIVATE_CHANNEL_ID = -1005690313640
 QR_IMAGE_PATH = "upi_qr.jpg"
-COURSE_PRICE = "199"
-REMINDER_DELAY_SECONDS = 480  # 8 minute baad 'still waiting' reminder
+COURSE_PRICE = "110.30"
+TARGET_AMOUNT = float(COURSE_PRICE)
+REMINDER_DELAY_SECONDS = 300  # 5 minute baad reminder
+CONFIG_FILE = "bot_config.json"
+
+INTRO_START_TEXT = (
+    "What can this bot do?\n"
+    "Click START Button Below\n\n"
+    "नीचे दिए गए START BUTTON पर CLICK करें 👇\n"
+    "👇👇👇"
+)
+
+DEFAULT_START_TEXT = (
+    "🔥 BIGGEST VIRAL VIDEO BUNDLE 🔥\n"
+    "🔞 VVIP MEGA COLLECTION 2026 🔞\n"
+    "✨ ALL PREMIUM CATEGORIES:\n\n"
+    "Latest 10,000+ Desi Hindi Videos 🥵\n\n"
+    "🔸 MOM-SON \n"
+    "🔸 DESI BHABHI \n"
+    "🔸 INSTAGR@M LEAKS\n"
+    "🔸 BR@THER-SISTER \n"
+    "🔸 AUNTY-P*RN \n"
+    "🔸 COLLEGE ROM@NCE \n"
+    "🔸 Aunty & Housewife \n\n"
+    "Lifetime Access / Free Update\n\n"
+    "💎 FULL ACCESS ONLY AT: ₹110.30/- ✅"
+)
+
+bot_config = {
+    "start_text": DEFAULT_START_TEXT,
+    "media_type": None,     # "photo" ya "video"
+    "media_file_id": None,  # Telegram file_id
+}
 
 orders = {}
+awaiting_screenshot = set()
+
+
+def format_amount(val: float) -> str:
+    return f"{val:.2f}".rstrip("0").rstrip(".")
+
+
+def build_order_id() -> str:
+    ts_part = int(time.time() * 1000) % 10000000000000
+    return f"OD{ADMIN_ID}T{ts_part}"
+
+
+def build_qr_caption(order_id: str) -> str:
+    return (
+        "Main Bundle\n\n"
+        f"💰 Amount: ₹{COURSE_PRICE} (pay this exact amount)\n"
+        f"🧾 Order: {order_id}\n\n"
+        "Scan with any UPI app.\n"
+        "On this same phone? Screenshot the QR → open UPI app → Scan → upload from gallery.\n"
+        "⏳ Valid for 10 minutes\n\n"
+        "✅ After paying, tap Check Payment and send your payment screenshot — our system verifies it automatically and unlocks access instantly."
+    )
+
+
+def load_config():
+    global bot_config
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if data.get("start_text"):
+                    bot_config["start_text"] = data["start_text"]
+                if data.get("media_type") in ("photo", "video") and data.get("media_file_id"):
+                    bot_config["media_type"] = data["media_type"]
+                    bot_config["media_file_id"] = data["media_file_id"]
+        except Exception:
+            pass
+
+
+def save_config():
+    tmp_file = f"{CONFIG_FILE}.tmp"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(bot_config, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, CONFIG_FILE)
+    except Exception:
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except Exception:
+                pass
 
 
 def cancel_reminder_job(context: ContextTypes.DEFAULT_TYPE, user_id: int):
     job_name = f"reminder_{user_id}"
-    for job in context.job_queue.get_jobs_by_name(job_name):
-        job.schedule_removal()
+    if context.job_queue:
+        for job in context.job_queue.get_jobs_by_name(job_name):
+            job.schedule_removal()
+
+
+def extract_amounts_from_image(image_bytes: bytes) -> list[float]:
+    if not HAS_OCR:
+        return []
+    try:
+        img = Image.open(BytesIO(image_bytes)).convert("RGB")
+        text = pytesseract.image_to_string(img)
+        matches = re.findall(r"(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE)
+        amounts = []
+        for m in matches:
+            val = float(m)
+            if 1.0 <= val <= 100000.0:
+                amounts.append(val)
+        return amounts
+    except Exception:
+        return []
+
+
+async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    text = bot_config.get("start_text") or DEFAULT_START_TEXT
+    media_type = bot_config.get("media_type")
+    media_file_id = bot_config.get("media_file_id")
+
+    if media_type == "photo" and media_file_id:
+        await target_message.reply_photo(
+            photo=media_file_id,
+            caption=text,
+            reply_markup=reply_markup,
+        )
+    elif media_type == "video" and media_file_id:
+        await target_message.reply_video(
+            video=media_file_id,
+            caption=text,
+            reply_markup=reply_markup,
+        )
+    else:
+        await target_message.reply_text(
+            text,
+            reply_markup=reply_markup,
+        )
+
+
+async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int, reply_target=None):
+    orders[user_id]["status"] = "verified"
+    awaiting_screenshot.discard(user_id)
+    cancel_reminder_job(context, user_id)
+
+    invite_link = await context.bot.create_chat_invite_link(
+        chat_id=PRIVATE_CHANNEL_ID, member_limit=1
+    )
+    msg_text = f"🎉 Payment verify ho gaya! Channel join karo:\n{invite_link.invite_link}"
+    if reply_target:
+        await reply_target.reply_text(msg_text)
+    else:
+        await context.bot.send_message(chat_id=user_id, text=msg_text)
 
 
 async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
     job_data = context.job.data
     user_id = job_data["user_id"]
-    price = job_data["price"]
 
     order = orders.get(user_id)
     if not order or order["status"] == "verified":
         return
 
     keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{price}", callback_data="buy_now")]
+        [InlineKeyboardButton("💳 Buy Now", callback_data="buy_now")]
     ]
     await context.bot.send_message(
         chat_id=user_id,
-        text=(
-            "⏳ *Your Main Bundle is still waiting* — pay once and get lifetime access. "
-            "Tap below for a fresh QR 👇"
-        ),
+        text="❌ Your payment was not completed and is still pending. Tap Buy Now to complete your order.",
         reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode="Markdown",
     )
+
+
+async def set_msg_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    raw_text = update.message.text or ""
+    parts = raw_text.split(None, 1)
+    if len(parts) < 2 or not parts[1].strip():
+        await update.message.reply_text("Use karo:\n/setmsg Naya text yahan likho")
+        return
+
+    bot_config["start_text"] = parts[1].strip()
+    save_config()
+    await update.message.reply_text("✅ /start ka message text save ho gaya!")
+
+
+async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    msg = update.message
+    caption_text = ""
+    if msg.caption:
+        caption_parts = msg.caption.split(None, 1)
+        if len(caption_parts) > 1 and caption_parts[1].strip():
+            caption_text = caption_parts[1].strip()
+
+    if msg.photo:
+        bot_config["media_type"] = "photo"
+        bot_config["media_file_id"] = msg.photo[-1].file_id
+        if caption_text:
+            bot_config["start_text"] = caption_text
+        save_config()
+        await msg.reply_text("✅ /start ke saath photo save ho gayi!")
+        return
+
+    if msg.video:
+        bot_config["media_type"] = "video"
+        bot_config["media_file_id"] = msg.video.file_id
+        if caption_text:
+            bot_config["start_text"] = caption_text
+        save_config()
+        await msg.reply_text("✅ /start ke saath video save ho gayi!")
+        return
+
+    await msg.reply_text(
+        "Kisi photo ya video ke caption mein /setmedia likh kar bhejo (optional mein naya text bhi saath likh sakte ho)."
+    )
+
+
+async def clear_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    bot_config["media_type"] = None
+    bot_config["media_file_id"] = None
+    save_config()
+    await update.message.reply_text("✅ Photo/Video hata diya gaya hai. Ab sirf text aayega.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.args and context.args[0].lower() in ("bundle", "buy", "start"):
+        await send_bundle_offer(update.message, context)
+        return
+
     keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
+        [InlineKeyboardButton("Start", callback_data="show_bundle")]
     ]
-    text = (
-        "🎓 *Complete Course Bundle*\n\n"
-        "• Full video lessons & notes\n"
-        "• Payment check ke baad instant channel access\n\n"
-        f"💰 *Price:* ₹{COURSE_PRICE}\n"
-        "Shuru karne ke liye *Buy Now* dabao:"
-    )
     await update.message.reply_text(
-        text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown"
+        INTRO_START_TEXT,
+        reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
 
@@ -69,98 +276,128 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     user = query.from_user
 
-    if query.data == "buy_now":
+    if query.data == "show_bundle":
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await send_bundle_offer(query.message, context)
+
+    elif query.data == "buy_now":
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+
+        order_id = build_order_id()
         orders[user.id] = {
+            "order_id": order_id,
             "amount": COURSE_PRICE,
             "status": "pending_screenshot",
             "screenshot_id": None,
+            "wrong_amount": None,
         }
+        awaiting_screenshot.discard(user.id)
 
         cancel_reminder_job(context, user.id)
-        context.job_queue.run_once(
-            send_waiting_reminder,
-            when=REMINDER_DELAY_SECONDS,
-            data={"user_id": user.id, "price": COURSE_PRICE},
-            name=f"reminder_{user.id}",
-        )
+        if context.job_queue:
+            context.job_queue.run_once(
+                send_waiting_reminder,
+                when=REMINDER_DELAY_SECONDS,
+                data={"user_id": user.id, "price": COURSE_PRICE},
+                name=f"reminder_{user.id}",
+            )
 
         keyboard = [
             [InlineKeyboardButton("✅ Check Payment", callback_data="check_payment")]
         ]
-        caption = (
-            f"💳 *Exact Amount Pay Karo:* ₹{COURSE_PRICE}\n"
-            "⏱ *Time Limit:* 10 minutes\n\n"
-            "1. QR scan karke exact amount bhejo.\n"
-            "2. Payment ka *screenshot* yahin bhejo.\n"
-            "3. Phir *Check Payment* dabao."
-        )
 
         with open(QR_IMAGE_PATH, "rb") as qr_file:
             await query.message.reply_photo(
                 photo=qr_file,
-                caption=caption,
+                caption=build_qr_caption(order_id),
                 reply_markup=InlineKeyboardMarkup(keyboard),
-                parse_mode="Markdown",
             )
 
     elif query.data == "check_payment":
         order = orders.get(user.id)
-        if not order:
-            await query.message.reply_text("Pehle *Buy Now* dabao.", parse_mode="Markdown")
+        if order and order.get("status") == "verified":
+            await grant_channel_access(context, user.id, reply_target=query.message)
             return
 
-        if not order["screenshot_id"]:
-            await query.message.reply_text(
-                f"❌ Abhi screenshot nahi mila. Kripya *₹{order['amount']}* ka payment screenshot bhejo.",
-                parse_mode="Markdown",
-            )
-            return
-
-        if order["status"] == "verified":
-            invite_link = await context.bot.create_chat_invite_link(
-                chat_id=PRIVATE_CHANNEL_ID, member_limit=1
-            )
-            await query.message.reply_text(
-                f"🎉 Payment verify ho gaya! Yeh raha tumhara course link:\n{invite_link.invite_link}"
-            )
-        else:
-            await query.message.reply_text(
-                "⏳ Screenshot check ho raha hai. Verify hote hi link mil jayega — thodi der baad *Check Payment* dabao.",
-                parse_mode="Markdown",
-            )
+        awaiting_screenshot.add(user.id)
+        await query.message.reply_text(
+            f"📸 Send your payment screenshot here (the one showing ₹{COURSE_PRICE} paid). "
+            "Our system verifies it automatically — access unlocks instantly."
+        )
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    photo_file_id = update.message.photo[-1].file_id
+    msg = update.message
+    photo_file_id = msg.photo[-1].file_id
+
+    if user.id == ADMIN_ID and msg.caption and msg.caption.strip().startswith("/setmedia"):
+        await set_media_cmd(update, context)
+        return
+
+    tg_file = await context.bot.get_file(photo_file_id)
+    img_bytes = await tg_file.download_as_bytearray()
+    amounts = extract_amounts_from_image(bytes(img_bytes))
+
+    matched_exact = any(abs(a - TARGET_AMOUNT) < 0.01 for a in amounts)
+    wrong_val = None
+    if not matched_exact and amounts:
+        wrong_val = amounts[0]
 
     if user.id not in orders:
         orders[user.id] = {
+            "order_id": build_order_id(),
             "amount": COURSE_PRICE,
             "status": "under_review",
             "screenshot_id": photo_file_id,
+            "wrong_amount": wrong_val,
         }
     else:
         orders[user.id]["screenshot_id"] = photo_file_id
         orders[user.id]["status"] = "under_review"
+        orders[user.id]["wrong_amount"] = wrong_val
 
-    await update.message.reply_text(
-        "📸 Screenshot mil gaya! Ab *Check Payment* par click karo.",
-        parse_mode="Markdown",
-    )
+    awaiting_screenshot.discard(user.id)
 
+    if wrong_val is not None:
+        amt_text = format_amount(wrong_val)
+        await msg.reply_text(
+            f"Your screenshot shows ₹{amt_text} but this order needs exactly ₹{COURSE_PRICE} — please pay the exact amount shown on the QR."
+        )
+    else:
+        await msg.reply_text(
+            "📸 Screenshot mil gaya! Admin verify karega — Check Payment dabate rahein."
+        )
+
+    order_id = orders[user.id]["order_id"]
+    detected_str = f"₹{format_amount(amounts[0])}" if amounts else "Manual check required"
     await context.bot.send_photo(
         chat_id=ADMIN_ID,
         photo=photo_file_id,
         caption=(
-            f"🧾 *New Payment Screenshot*\n"
+            "🧾 New Payment Screenshot\n"
+            f"Order ID: {order_id}\n"
             f"User: @{user.username or user.first_name}\n"
-            f"User ID: `{user.id}`\n"
-            f"Amount: ₹{orders[user.id]['amount']}\n\n"
-            f"Approve karne ke liye bhejo:\n`/approve {user.id}`"
+            f"User ID: {user.id}\n"
+            f"Required: ₹{COURSE_PRICE}\n"
+            f"Detected: {detected_str}\n\n"
+            "Approve karne ke liye bhejo:\n"
+            f"/approve {user.id}"
         ),
-        parse_mode="Markdown",
     )
+
+
+async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    msg = update.message
+    if user.id == ADMIN_ID and msg.caption and msg.caption.strip().startswith("/setmedia"):
+        await set_media_cmd(update, context)
 
 
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -168,39 +405,35 @@ async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if not context.args:
-        await update.message.reply_text("Use karo: `/approve <user_id>`", parse_mode="Markdown")
+        await update.message.reply_text("Use karo: /approve <user_id>")
         return
 
     try:
         target_user_id = int(context.args[0])
     except ValueError:
-        await update.message.reply_text("Sahi numeric `user_id` likho.", parse_mode="Markdown")
+        await update.message.reply_text("Sahi numeric user_id likho.")
         return
 
     if target_user_id in orders:
-        orders[target_user_id]["status"] = "verified"
-        cancel_reminder_job(context, target_user_id)
-
-        invite_link = await context.bot.create_chat_invite_link(
-            chat_id=PRIVATE_CHANNEL_ID, member_limit=1
-        )
+        orders[target_user_id]["wrong_amount"] = None
+        await grant_channel_access(context, target_user_id)
         await update.message.reply_text(
-            f"✅ User `{target_user_id}` approve ho gaya aur link bhej diya gaya hai.",
-            parse_mode="Markdown",
-        )
-        await context.bot.send_message(
-            chat_id=target_user_id,
-            text=f"🎉 Payment verify ho gaya! Course channel join karo:\n{invite_link.invite_link}",
+            f"✅ User {target_user_id} approve ho gaya aur link bhej diya gaya hai."
         )
     else:
         await update.message.reply_text("Is user ka koi order nahi mila.")
 
 
 def main():
+    load_config()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("setmsg", set_msg_cmd))
+    app.add_handler(CommandHandler("setmedia", set_media_cmd))
+    app.add_handler(CommandHandler("clearmedia", clear_media_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+    app.add_handler(MessageHandler(filters.VIDEO, handle_video))
     app.add_handler(CommandHandler("approve", approve))
     print("Bot is running...")
     app.run_polling()

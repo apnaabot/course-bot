@@ -25,7 +25,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "9121946303:AAFw5G1kMfghS9fAzAQdkZMNmtpTWl8l3
 ADMIN_ID = 6346843948
 PRIVATE_CHANNEL_ID = -1005690313640
 QR_IMAGE_PATH = "upi_qr.jpg"
-COURSE_PRICE = "110.30"
+COURSE_PRICE = "99"
 TARGET_AMOUNT = float(COURSE_PRICE)
 REMINDER_DELAY_SECONDS = 300  # 5 minute baad reminder
 CONFIG_FILE = "bot_config.json"
@@ -43,7 +43,7 @@ DEFAULT_START_TEXT = (
     "🔸 COLLEGE ROM@NCE \n"
     "🔸 Aunty & Housewife \n\n"
     "Lifetime Access / Free Update\n\n"
-    "💎 FULL ACCESS ONLY AT: ₹110.30/- ✅"
+    "💎 FULL ACCESS ONLY AT: ₹99/- ✅"
 )
 
 bot_config = {
@@ -54,6 +54,9 @@ bot_config = {
 orders = {}
 awaiting_screenshot = set()
 admin_pending_reject = {}  # {admin_id: target_user_id}
+
+# Album / batch state
+active_media_group_id = None
 pending_media_batch = {
     "items": [],
     "task": None,
@@ -77,7 +80,7 @@ def build_check_payment_message() -> str:
 
 
 def build_wrong_amount_message(detected_amount: float) -> str:
-    detected_str = f"{detected_amount:.2f}"
+    detected_str = format_amount(detected_amount)
     return (
         f"❌ Aapke screenshot mein ₹{detected_str} dikh raha hai, lekin is order ke liye exact ₹{COURSE_PRICE} chahiye.\n\n"
         f"QR scan karke exact ₹{COURSE_PRICE} pay karein, phir UPI app ki success screen ka screenshot bhejein — access turant unlock ho jayega.\n\n"
@@ -236,6 +239,7 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
             "wrong_amount": None,
         }
     else:
+        orders[user_id]["amount"] = COURSE_PRICE
         orders[user_id]["status"] = "verified"
         orders[user_id]["wrong_amount"] = None
 
@@ -294,7 +298,8 @@ async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _flush_media_batch(context: ContextTypes.DEFAULT_TYPE):
-    await asyncio.sleep(1.8)
+    global active_media_group_id
+    await asyncio.sleep(2.2)
     new_items = list(pending_media_batch["items"])
     chat_id = pending_media_batch["chat_id"]
     caption_text = pending_media_batch["caption_text"]
@@ -305,6 +310,7 @@ async def _flush_media_batch(context: ContextTypes.DEFAULT_TYPE):
     pending_media_batch["chat_id"] = None
     pending_media_batch["caption_text"] = ""
     pending_media_batch["append"] = False
+    active_media_group_id = None
 
     if not new_items:
         return
@@ -370,6 +376,7 @@ async def set_msg_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global active_media_group_id
     if update.effective_user.id != ADMIN_ID:
         return
 
@@ -377,6 +384,9 @@ async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.args and context.args[0].lower() in ("clear", "reset"):
         await clear_media_cmd(update, context)
         return
+
+    if msg.media_group_id:
+        active_media_group_id = msg.media_group_id
 
     if msg.photo:
         await queue_setmedia_item(update, context, "photo", msg.photo[-1].file_id, append=False)
@@ -392,10 +402,14 @@ async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def add_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global active_media_group_id
     if update.effective_user.id != ADMIN_ID:
         return
 
     msg = update.message
+    if msg.media_group_id:
+        active_media_group_id = msg.media_group_id
+
     if msg.photo:
         await queue_setmedia_item(update, context, "photo", msg.photo[-1].file_id, append=True)
         return
@@ -410,9 +424,11 @@ async def add_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def clear_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global active_media_group_id
     if update.effective_user.id != ADMIN_ID:
         return
 
+    active_media_group_id = None
     pending_media_batch["items"] = []
     if pending_media_batch["task"] and not pending_media_batch["task"].done():
         pending_media_batch["task"].cancel()
@@ -555,13 +571,23 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     photo_file_id = msg.photo[-1].file_id
 
-    if user.id == ADMIN_ID and msg.caption:
-        cap = msg.caption.strip()
-        if cap.startswith("/setmedia"):
-            await set_media_cmd(update, context)
-            return
-        if cap.startswith("/addmedia"):
-            await add_media_cmd(update, context)
+    if user.id == ADMIN_ID:
+        if msg.caption:
+            cap = msg.caption.strip()
+            if cap.startswith("/setmedia"):
+                await set_media_cmd(update, context)
+                return
+            if cap.startswith("/addmedia"):
+                await add_media_cmd(update, context)
+                return
+        if active_media_group_id and msg.media_group_id == active_media_group_id:
+            await queue_setmedia_item(
+                update,
+                context,
+                "photo",
+                photo_file_id,
+                append=pending_media_batch["append"],
+            )
             return
 
     tg_file = await context.bot.get_file(photo_file_id)
@@ -625,14 +651,23 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     msg = update.message
-    if user.id == ADMIN_ID and msg.caption:
-        cap = msg.caption.strip()
-        if cap.startswith("/setmedia"):
-            await set_media_cmd(update, context)
-            return
-        if cap.startswith("/addmedia"):
-            await add_media_cmd(update, context)
-            return
+    if user.id == ADMIN_ID:
+        if msg.caption:
+            cap = msg.caption.strip()
+            if cap.startswith("/setmedia"):
+                await set_media_cmd(update, context)
+                return
+            if cap.startswith("/addmedia"):
+                await add_media_cmd(update, context)
+                return
+        if active_media_group_id and msg.media_group_id == active_media_group_id:
+            await queue_setmedia_item(
+                update,
+                context,
+                "video",
+                msg.video.file_id,
+                append=pending_media_batch["append"],
+            )
 
 
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):

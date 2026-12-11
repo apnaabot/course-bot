@@ -3,7 +3,7 @@ import os
 import re
 import time
 from io import BytesIO
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageOps
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
@@ -28,13 +28,6 @@ COURSE_PRICE = "110.30"
 TARGET_AMOUNT = float(COURSE_PRICE)
 REMINDER_DELAY_SECONDS = 300  # 5 minute baad reminder
 CONFIG_FILE = "bot_config.json"
-
-INTRO_START_TEXT = (
-    "What can this bot do?\n"
-    "Click START Button Below\n\n"
-    "नीचे दिए गए START BUTTON पर CLICK करें 👇\n"
-    "👇👇👇"
-)
 
 DEFAULT_START_TEXT = (
     "🔥 BIGGEST VIRAL VIDEO BUNDLE 🔥\n"
@@ -120,19 +113,45 @@ def cancel_reminder_job(context: ContextTypes.DEFAULT_TYPE, user_id: int):
             job.schedule_removal()
 
 
+def parse_amounts_from_text(text: str) -> list[float]:
+    amounts = []
+    for m in re.findall(r"(?:₹|rs\.?|inr)\s*[:\-]?\s*(\d+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE):
+        val = float(m)
+        if 1.0 <= val <= 100000.0:
+            amounts.append(val)
+
+    if not amounts:
+        for m in re.findall(r"\b(\d+\.\d{1,2})\b", text):
+            val = float(m)
+            if 1.0 <= val <= 100000.0:
+                amounts.append(val)
+
+    return amounts
+
+
 def extract_amounts_from_image(image_bytes: bytes) -> list[float]:
     if not HAS_OCR:
         return []
     try:
-        img = Image.open(BytesIO(image_bytes)).convert("RGB")
-        text = pytesseract.image_to_string(img)
-        matches = re.findall(r"(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE)
-        amounts = []
-        for m in matches:
-            val = float(m)
-            if 1.0 <= val <= 100000.0:
-                amounts.append(val)
-        return amounts
+        base_img = Image.open(BytesIO(image_bytes)).convert("L")
+        w, h = base_img.size
+        if max(w, h) < 1400:
+            base_img = base_img.resize((w * 2, h * 2))
+
+        variants = [
+            ImageEnhance.Contrast(base_img).enhance(2.0),
+            ImageEnhance.Contrast(ImageOps.invert(base_img)).enhance(2.0),
+        ]
+
+        collected = []
+        for variant in variants:
+            text = pytesseract.image_to_string(variant, config="--psm 6")
+            for val in parse_amounts_from_text(text):
+                if val not in collected:
+                    collected.append(val)
+            if collected:
+                break
+        return collected
     except Exception:
         return []
 
@@ -185,7 +204,7 @@ async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
     user_id = job_data["user_id"]
 
     order = orders.get(user_id)
-    if not order or order["status"] == "verified":
+    if not order or order["status"] in ("verified", "rejected"):
         return
 
     keyboard = [
@@ -258,17 +277,7 @@ async def clear_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.args and context.args[0].lower() in ("bundle", "buy", "start"):
-        await send_bundle_offer(update.message, context)
-        return
-
-    keyboard = [
-        [InlineKeyboardButton("Start", callback_data="show_bundle")]
-    ]
-    await update.message.reply_text(
-        INTRO_START_TEXT,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
+    await send_bundle_offer(update.message, context)
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -276,14 +285,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     user = query.from_user
 
-    if query.data == "show_bundle":
-        try:
-            await query.message.edit_reply_markup(reply_markup=None)
-        except Exception:
-            pass
-        await send_bundle_offer(query.message, context)
-
-    elif query.data == "buy_now":
+    if query.data == "buy_now":
         try:
             await query.message.edit_reply_markup(reply_markup=None)
         except Exception:
@@ -376,7 +378,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     order_id = orders[user.id]["order_id"]
-    detected_str = f"₹{format_amount(amounts[0])}" if amounts else "Manual check required"
+    detected_str = f"₹{format_amount(amounts[0])}" if amounts else f"Manual check required (OCR: {HAS_OCR})"
     await context.bot.send_photo(
         chat_id=ADMIN_ID,
         photo=photo_file_id,
@@ -388,7 +390,9 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Required: ₹{COURSE_PRICE}\n"
             f"Detected: {detected_str}\n\n"
             "Approve karne ke liye bhejo:\n"
-            f"/approve {user.id}"
+            f"/approve {user.id}\n\n"
+            "Decline karne ke liye bhejo:\n"
+            f"/reject {user.id} <reason>"
         ),
     )
 
@@ -424,6 +428,50 @@ async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Is user ka koi order nahi mila.")
 
 
+async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    raw_text = update.message.text or ""
+    parts = raw_text.split(None, 2)
+    if len(parts) < 2:
+        await update.message.reply_text("Use karo:\n/reject <user_id> <reason>")
+        return
+
+    try:
+        target_user_id = int(parts[1])
+    except ValueError:
+        await update.message.reply_text("Sahi numeric user_id likho.")
+        return
+
+    reason = parts[2].strip() if len(parts) > 2 and parts[2].strip() else (
+        f"Payment verify nahi ho saka. Kripya sahi ₹{COURSE_PRICE} ka payment screenshot bhejein."
+    )
+
+    if target_user_id in orders:
+        orders[target_user_id]["status"] = "rejected"
+        orders[target_user_id]["screenshot_id"] = None
+
+    awaiting_screenshot.discard(target_user_id)
+    cancel_reminder_job(context, target_user_id)
+
+    keyboard = [
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
+    ]
+    await context.bot.send_message(
+        chat_id=target_user_id,
+        text=(
+            "❌ Payment Decline Ho Gaya\n\n"
+            f"Reason: {reason}\n\n"
+            "Dobara try karne ke liye neeche Buy Now dabayein ya sahi screenshot bhejein."
+        ),
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+    await update.message.reply_text(
+        f"🚫 User {target_user_id} ka payment decline kar diya gaya.\nReason: {reason}"
+    )
+
+
 def main():
     load_config()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
@@ -435,6 +483,7 @@ def main():
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(MessageHandler(filters.VIDEO, handle_video))
     app.add_handler(CommandHandler("approve", approve))
+    app.add_handler(CommandHandler("reject", reject))
     print("Bot is running...")
     app.run_polling()
 

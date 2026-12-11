@@ -53,10 +53,30 @@ bot_config = {
 
 orders = {}
 awaiting_screenshot = set()
+admin_pending_reject = {}  # {admin_id: target_user_id}
 
 
 def format_amount(val: float) -> str:
     return f"{val:.2f}".rstrip("0").rstrip(".")
+
+
+def build_check_payment_message() -> str:
+    return (
+        f"📸 Apna payment screenshot yahan bhejein (jisme ₹{COURSE_PRICE} paid dikh raha ho).\n\n"
+        "Hamara system isko automatically verify karta hai — access turant unlock ho jata hai.\n\n"
+        f"📸 Send your payment screenshot here (the one showing ₹{COURSE_PRICE} paid).\n\n"
+        "Our system verifies it automatically — access unlocks instantly."
+    )
+
+
+def build_wrong_amount_message(detected_amount: float) -> str:
+    detected_str = f"{detected_amount:.2f}"
+    return (
+        f"❌ Aapke screenshot mein ₹{detected_str} dikh raha hai, lekin is order ke liye exact ₹{COURSE_PRICE} chahiye.\n\n"
+        f"QR scan karke exact ₹{COURSE_PRICE} pay karein, phir UPI app ki success screen ka screenshot bhejein — access turant unlock ho jayega.\n\n"
+        f"❌ Your screenshot shows ₹{detected_str} but this order needs exactly ₹{COURSE_PRICE}.\n\n"
+        f"Pay exactly ₹{COURSE_PRICE} by scanning the QR, then send the success screen from your UPI app — access unlocks instantly."
+    )
 
 
 def build_order_id() -> str:
@@ -115,15 +135,22 @@ def cancel_reminder_job(context: ContextTypes.DEFAULT_TYPE, user_id: int):
 
 def parse_amounts_from_text(text: str) -> list[float]:
     amounts = []
+
     for m in re.findall(r"(?:₹|rs\.?|inr)\s*[:\-]?\s*(\d+(?:\.\d{1,2})?)", text, flags=re.IGNORECASE):
         val = float(m)
-        if 1.0 <= val <= 100000.0:
+        if 1.0 <= val <= 100000.0 and val not in amounts:
+            amounts.append(val)
+
+    for m in re.findall(r"\b(\d+\.\d{1,2})\b", text):
+        val = float(m)
+        if 1.0 <= val <= 100000.0 and val not in amounts:
             amounts.append(val)
 
     if not amounts:
-        for m in re.findall(r"\b(\d+\.\d{1,2})\b", text):
+        cleaned = re.sub(r"\b(?:utr|ref|txn|id|order|od)\b[^\n]*", "", text, flags=re.IGNORECASE)
+        for m in re.findall(r"(?<!\d)(\d{1,5})(?!\d)", cleaned):
             val = float(m)
-            if 1.0 <= val <= 100000.0:
+            if 1.0 <= val <= 50000.0 and val not in amounts:
                 amounts.append(val)
 
     return amounts
@@ -135,22 +162,23 @@ def extract_amounts_from_image(image_bytes: bytes) -> list[float]:
     try:
         base_img = Image.open(BytesIO(image_bytes)).convert("L")
         w, h = base_img.size
-        if max(w, h) < 1400:
+        if max(w, h) < 1600:
             base_img = base_img.resize((w * 2, h * 2))
 
         variants = [
-            ImageEnhance.Contrast(base_img).enhance(2.0),
-            ImageEnhance.Contrast(ImageOps.invert(base_img)).enhance(2.0),
+            ImageEnhance.Contrast(base_img).enhance(2.2),
+            ImageEnhance.Contrast(ImageOps.invert(base_img)).enhance(2.2),
         ]
 
         collected = []
         for variant in variants:
-            text = pytesseract.image_to_string(variant, config="--psm 6")
+            try:
+                text = pytesseract.image_to_string(variant, config="--psm 6")
+            except Exception:
+                text = pytesseract.image_to_string(variant)
             for val in parse_amounts_from_text(text):
                 if val not in collected:
                     collected.append(val)
-            if collected:
-                break
         return collected
     except Exception:
         return []
@@ -185,8 +213,20 @@ async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int, reply_target=None):
-    orders[user_id]["status"] = "verified"
+    if user_id not in orders:
+        orders[user_id] = {
+            "order_id": build_order_id(),
+            "amount": COURSE_PRICE,
+            "status": "verified",
+            "screenshot_id": None,
+            "wrong_amount": None,
+        }
+    else:
+        orders[user_id]["status"] = "verified"
+        orders[user_id]["wrong_amount"] = None
+
     awaiting_screenshot.discard(user_id)
+    admin_pending_reject.pop(ADMIN_ID, None)
     cancel_reminder_job(context, user_id)
 
     invite_link = await context.bot.create_chat_invite_link(
@@ -197,6 +237,28 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         await reply_target.reply_text(msg_text)
     else:
         await context.bot.send_message(chat_id=user_id, text=msg_text)
+
+
+async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, reason: str):
+    if user_id in orders:
+        orders[user_id]["status"] = "rejected"
+        orders[user_id]["screenshot_id"] = None
+
+    awaiting_screenshot.discard(user_id)
+    cancel_reminder_job(context, user_id)
+
+    keyboard = [
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
+    ]
+    await context.bot.send_message(
+        chat_id=user_id,
+        text=(
+            "❌ Payment Decline Ho Gaya\n\n"
+            f"Reason: {reason}\n\n"
+            "Dobara try karne ke liye neeche Buy Now dabayein ya sahi screenshot bhejein."
+        ),
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
 
 
 async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
@@ -284,8 +346,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     user = query.from_user
+    data = query.data or ""
 
-    if query.data == "buy_now":
+    if data == "buy_now":
         try:
             await query.message.edit_reply_markup(reply_markup=None)
         except Exception:
@@ -321,17 +384,80 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=InlineKeyboardMarkup(keyboard),
             )
 
-    elif query.data == "check_payment":
+    elif data == "check_payment":
         order = orders.get(user.id)
         if order and order.get("status") == "verified":
             await grant_channel_access(context, user.id, reply_target=query.message)
             return
 
         awaiting_screenshot.add(user.id)
+        await query.message.reply_text(build_check_payment_message())
+
+    elif data.startswith("adm_approve:"):
+        if user.id != ADMIN_ID:
+            return
+        target_user_id = int(data.split(":", 1)[1])
+        await grant_channel_access(context, target_user_id)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await query.message.reply_text(f"✅ User {target_user_id} approve ho gaya aur link bhej diya gaya hai.")
+
+    elif data.startswith("adm_reject:"):
+        if user.id != ADMIN_ID:
+            return
+        target_user_id = int(data.split(":", 1)[1])
+        admin_pending_reject[ADMIN_ID] = target_user_id
+        quick_buttons = [
+            [
+                InlineKeyboardButton(
+                    "❌ Wrong Amount",
+                    callback_data=f"adm_rej_reason:{target_user_id}:wrong_amount",
+                ),
+                InlineKeyboardButton(
+                    "❌ Blur / Invalid SS",
+                    callback_data=f"adm_rej_reason:{target_user_id}:invalid_ss",
+                ),
+            ]
+        ]
         await query.message.reply_text(
-            f"📸 Send your payment screenshot here (the one showing ₹{COURSE_PRICE} paid). "
-            "Our system verifies it automatically — access unlocks instantly."
+            f"User {target_user_id} ka payment reject karne ke liye reason likh kar bhejo ya neeche se reason chuno:",
+            reply_markup=InlineKeyboardMarkup(quick_buttons),
         )
+
+    elif data.startswith("adm_rej_reason:"):
+        if user.id != ADMIN_ID:
+            return
+        _, uid_str, code = data.split(":", 2)
+        target_user_id = int(uid_str)
+        if code == "wrong_amount":
+            reason = f"Amount galat hai. Kripya exact ₹{COURSE_PRICE} pay karein."
+        else:
+            reason = "Screenshot clear nahi hai ya payment verify nahi ho saka. Kripya sahi screenshot bhejein."
+
+        admin_pending_reject.pop(ADMIN_ID, None)
+        await send_reject_to_user(context, target_user_id, reason)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await query.message.reply_text(f"🚫 User {target_user_id} reject ho gaya.\nReason: {reason}")
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    msg = update.message
+    if not msg or not msg.text:
+        return
+
+    if user.id == ADMIN_ID and ADMIN_ID in admin_pending_reject:
+        text = msg.text.strip()
+        if text.startswith("/"):
+            return
+        target_user_id = admin_pending_reject.pop(ADMIN_ID)
+        await send_reject_to_user(context, target_user_id, text)
+        await msg.reply_text(f"🚫 User {target_user_id} ko reason bhej diya gaya:\n{text}")
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -368,10 +494,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     awaiting_screenshot.discard(user.id)
 
     if wrong_val is not None:
-        amt_text = format_amount(wrong_val)
-        await msg.reply_text(
-            f"Your screenshot shows ₹{amt_text} but this order needs exactly ₹{COURSE_PRICE} — please pay the exact amount shown on the QR."
-        )
+        await msg.reply_text(build_wrong_amount_message(wrong_val))
     else:
         await msg.reply_text(
             "📸 Screenshot mil gaya! Admin verify karega — Check Payment dabate rahein."
@@ -379,6 +502,13 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     order_id = orders[user.id]["order_id"]
     detected_str = f"₹{format_amount(amounts[0])}" if amounts else f"Manual check required (OCR: {HAS_OCR})"
+    admin_kb = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Approve", callback_data=f"adm_approve:{user.id}"),
+            InlineKeyboardButton("❌ Reject", callback_data=f"adm_reject:{user.id}"),
+        ]
+    ])
+
     await context.bot.send_photo(
         chat_id=ADMIN_ID,
         photo=photo_file_id,
@@ -389,11 +519,11 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"User ID: {user.id}\n"
             f"Required: ₹{COURSE_PRICE}\n"
             f"Detected: {detected_str}\n\n"
-            "Approve karne ke liye bhejo:\n"
-            f"/approve {user.id}\n\n"
-            "Decline karne ke liye bhejo:\n"
+            "Neeche button dabayein ya command use karein:\n"
+            f"/approve {user.id}\n"
             f"/reject {user.id} <reason>"
         ),
+        reply_markup=admin_kb,
     )
 
 
@@ -418,14 +548,10 @@ async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Sahi numeric user_id likho.")
         return
 
-    if target_user_id in orders:
-        orders[target_user_id]["wrong_amount"] = None
-        await grant_channel_access(context, target_user_id)
-        await update.message.reply_text(
-            f"✅ User {target_user_id} approve ho gaya aur link bhej diya gaya hai."
-        )
-    else:
-        await update.message.reply_text("Is user ka koi order nahi mila.")
+    await grant_channel_access(context, target_user_id)
+    await update.message.reply_text(
+        f"✅ User {target_user_id} approve ho gaya aur link bhej diya gaya hai."
+    )
 
 
 async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -448,25 +574,8 @@ async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Payment verify nahi ho saka. Kripya sahi ₹{COURSE_PRICE} ka payment screenshot bhejein."
     )
 
-    if target_user_id in orders:
-        orders[target_user_id]["status"] = "rejected"
-        orders[target_user_id]["screenshot_id"] = None
-
-    awaiting_screenshot.discard(target_user_id)
-    cancel_reminder_job(context, target_user_id)
-
-    keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
-    ]
-    await context.bot.send_message(
-        chat_id=target_user_id,
-        text=(
-            "❌ Payment Decline Ho Gaya\n\n"
-            f"Reason: {reason}\n\n"
-            "Dobara try karne ke liye neeche Buy Now dabayein ya sahi screenshot bhejein."
-        ),
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
+    admin_pending_reject.pop(ADMIN_ID, None)
+    await send_reject_to_user(context, target_user_id, reason)
     await update.message.reply_text(
         f"🚫 User {target_user_id} ka payment decline kar diya gaya.\nReason: {reason}"
     )
@@ -484,6 +593,7 @@ def main():
     app.add_handler(MessageHandler(filters.VIDEO, handle_video))
     app.add_handler(CommandHandler("approve", approve))
     app.add_handler(CommandHandler("reject", reject))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("Bot is running...")
     app.run_polling()
 

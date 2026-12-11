@@ -9,7 +9,7 @@ from telegram.ext import (
     filters,
 )
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9121946303:AAFW5G1kMfghS9fAzAQdkZMNmtpTW1813Kc")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9121946303:AAFw5G1kMfghS9fAzAQdkZMNmtpTWl8l3Kc")
 ADMIN_ID = 6346843948
 PRIVATE_CHANNEL_ID = -1005690313640
 QR_IMAGE_PATH = "upi_qr.jpg"

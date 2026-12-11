@@ -1,10 +1,11 @@
+import asyncio
 import json
 import os
 import re
 import time
 from io import BytesIO
 from PIL import Image, ImageEnhance, ImageOps
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InputMediaPhoto, InputMediaVideo, Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -47,13 +48,19 @@ DEFAULT_START_TEXT = (
 
 bot_config = {
     "start_text": DEFAULT_START_TEXT,
-    "media_type": None,     # "photo" ya "video"
-    "media_file_id": None,  # Telegram file_id
+    "media_items": [],  # [{"type": "photo"|"video", "file_id": "..."}]
 }
 
 orders = {}
 awaiting_screenshot = set()
 admin_pending_reject = {}  # {admin_id: target_user_id}
+pending_media_batch = {
+    "items": [],
+    "task": None,
+    "chat_id": None,
+    "caption_text": "",
+    "append": False,
+}
 
 
 def format_amount(val: float) -> str:
@@ -105,9 +112,16 @@ def load_config():
             if isinstance(data, dict):
                 if data.get("start_text"):
                     bot_config["start_text"] = data["start_text"]
-                if data.get("media_type") in ("photo", "video") and data.get("media_file_id"):
-                    bot_config["media_type"] = data["media_type"]
-                    bot_config["media_file_id"] = data["media_file_id"]
+
+                items = []
+                if isinstance(data.get("media_items"), list):
+                    for item in data["media_items"]:
+                        if isinstance(item, dict) and item.get("type") in ("photo", "video") and item.get("file_id"):
+                            items.append({"type": item["type"], "file_id": item["file_id"]})
+                elif data.get("media_type") in ("photo", "video") and data.get("media_file_id"):
+                    items.append({"type": data["media_type"], "file_id": data["media_file_id"]})
+
+                bot_config["media_items"] = items
         except Exception:
             pass
 
@@ -190,26 +204,26 @@ async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
     text = bot_config.get("start_text") or DEFAULT_START_TEXT
-    media_type = bot_config.get("media_type")
-    media_file_id = bot_config.get("media_file_id")
+    items = bot_config.get("media_items") or []
 
-    if media_type == "photo" and media_file_id:
-        await target_message.reply_photo(
-            photo=media_file_id,
-            caption=text,
-            reply_markup=reply_markup,
-        )
-    elif media_type == "video" and media_file_id:
-        await target_message.reply_video(
-            video=media_file_id,
-            caption=text,
-            reply_markup=reply_markup,
-        )
-    else:
-        await target_message.reply_text(
-            text,
-            reply_markup=reply_markup,
-        )
+    if items:
+        media_group = []
+        for item in items[:10]:
+            if item["type"] == "photo":
+                media_group.append(InputMediaPhoto(media=item["file_id"]))
+            elif item["type"] == "video":
+                media_group.append(InputMediaVideo(media=item["file_id"]))
+        if media_group:
+            await context.bot.send_media_group(
+                chat_id=target_message.chat_id,
+                media=media_group,
+            )
+
+    # Offer text + Buy Now button alag message mein taaki click par sirf offer text auto-delete ho
+    await target_message.reply_text(
+        text,
+        reply_markup=reply_markup,
+    )
 
 
 async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int, reply_target=None):
@@ -279,6 +293,67 @@ async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _flush_media_batch(context: ContextTypes.DEFAULT_TYPE):
+    await asyncio.sleep(1.8)
+    new_items = list(pending_media_batch["items"])
+    chat_id = pending_media_batch["chat_id"]
+    caption_text = pending_media_batch["caption_text"]
+    append_mode = pending_media_batch["append"]
+
+    pending_media_batch["items"] = []
+    pending_media_batch["task"] = None
+    pending_media_batch["chat_id"] = None
+    pending_media_batch["caption_text"] = ""
+    pending_media_batch["append"] = False
+
+    if not new_items:
+        return
+
+    if append_mode:
+        existing = list(bot_config.get("media_items") or [])
+        existing.extend(new_items)
+        bot_config["media_items"] = existing[:10]
+    else:
+        bot_config["media_items"] = new_items[:10]
+
+    if caption_text:
+        bot_config["start_text"] = caption_text
+    save_config()
+
+    total_count = len(bot_config["media_items"])
+    if chat_id:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"✅ /start ke saath {total_count} photo/video save ho gayi!",
+        )
+
+
+async def queue_setmedia_item(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    media_type: str,
+    file_id: str,
+    append: bool = False,
+):
+    msg = update.message
+    caption_text = ""
+    if msg.caption:
+        caption_parts = msg.caption.split(None, 1)
+        if len(caption_parts) > 1 and caption_parts[1].strip():
+            caption_text = caption_parts[1].strip()
+
+    pending_media_batch["items"].append({"type": media_type, "file_id": file_id})
+    pending_media_batch["chat_id"] = msg.chat_id
+    pending_media_batch["append"] = append
+    if caption_text:
+        pending_media_batch["caption_text"] = caption_text
+
+    if pending_media_batch["task"] and not pending_media_batch["task"].done():
+        pending_media_batch["task"].cancel()
+
+    pending_media_batch["task"] = asyncio.create_task(_flush_media_batch(context))
+
+
 async def set_msg_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
@@ -299,32 +374,38 @@ async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     msg = update.message
-    caption_text = ""
-    if msg.caption:
-        caption_parts = msg.caption.split(None, 1)
-        if len(caption_parts) > 1 and caption_parts[1].strip():
-            caption_text = caption_parts[1].strip()
+    if context.args and context.args[0].lower() in ("clear", "reset"):
+        await clear_media_cmd(update, context)
+        return
 
     if msg.photo:
-        bot_config["media_type"] = "photo"
-        bot_config["media_file_id"] = msg.photo[-1].file_id
-        if caption_text:
-            bot_config["start_text"] = caption_text
-        save_config()
-        await msg.reply_text("✅ /start ke saath photo save ho gayi!")
+        await queue_setmedia_item(update, context, "photo", msg.photo[-1].file_id, append=False)
         return
 
     if msg.video:
-        bot_config["media_type"] = "video"
-        bot_config["media_file_id"] = msg.video.file_id
-        if caption_text:
-            bot_config["start_text"] = caption_text
-        save_config()
-        await msg.reply_text("✅ /start ke saath video save ho gayi!")
+        await queue_setmedia_item(update, context, "video", msg.video.file_id, append=False)
         return
 
     await msg.reply_text(
-        "Kisi photo ya video ke caption mein /setmedia likh kar bhejo (optional mein naya text bhi saath likh sakte ho)."
+        "Ek ya multiple photo/video select karke caption mein /setmedia likh kar bhejo (optional mein naya offer text bhi saath likh sakte ho)."
+    )
+
+
+async def add_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    msg = update.message
+    if msg.photo:
+        await queue_setmedia_item(update, context, "photo", msg.photo[-1].file_id, append=True)
+        return
+
+    if msg.video:
+        await queue_setmedia_item(update, context, "video", msg.video.file_id, append=True)
+        return
+
+    await msg.reply_text(
+        "Purani media mein aur photo/video jodne ke liye caption mein /addmedia likh kar bhejo."
     )
 
 
@@ -332,8 +413,12 @@ async def clear_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
 
-    bot_config["media_type"] = None
-    bot_config["media_file_id"] = None
+    pending_media_batch["items"] = []
+    if pending_media_batch["task"] and not pending_media_batch["task"].done():
+        pending_media_batch["task"].cancel()
+    pending_media_batch["task"] = None
+
+    bot_config["media_items"] = []
     save_config()
     await update.message.reply_text("✅ Photo/Video hata diya gaya hai. Ab sirf text aayega.")
 
@@ -349,10 +434,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data or ""
 
     if data == "buy_now":
+        # Sirf offer text message ko auto-delete karo
         try:
-            await query.message.edit_reply_markup(reply_markup=None)
+            await query.message.delete()
         except Exception:
-            pass
+            try:
+                await query.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
 
         order_id = build_order_id()
         orders[user.id] = {
@@ -378,7 +467,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
 
         with open(QR_IMAGE_PATH, "rb") as qr_file:
-            await query.message.reply_photo(
+            await context.bot.send_photo(
+                chat_id=query.message.chat_id,
                 photo=qr_file,
                 caption=build_qr_caption(order_id),
                 reply_markup=InlineKeyboardMarkup(keyboard),
@@ -465,9 +555,14 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     photo_file_id = msg.photo[-1].file_id
 
-    if user.id == ADMIN_ID and msg.caption and msg.caption.strip().startswith("/setmedia"):
-        await set_media_cmd(update, context)
-        return
+    if user.id == ADMIN_ID and msg.caption:
+        cap = msg.caption.strip()
+        if cap.startswith("/setmedia"):
+            await set_media_cmd(update, context)
+            return
+        if cap.startswith("/addmedia"):
+            await add_media_cmd(update, context)
+            return
 
     tg_file = await context.bot.get_file(photo_file_id)
     img_bytes = await tg_file.download_as_bytearray()
@@ -530,8 +625,14 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     msg = update.message
-    if user.id == ADMIN_ID and msg.caption and msg.caption.strip().startswith("/setmedia"):
-        await set_media_cmd(update, context)
+    if user.id == ADMIN_ID and msg.caption:
+        cap = msg.caption.strip()
+        if cap.startswith("/setmedia"):
+            await set_media_cmd(update, context)
+            return
+        if cap.startswith("/addmedia"):
+            await add_media_cmd(update, context)
+            return
 
 
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -587,6 +688,7 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setmsg", set_msg_cmd))
     app.add_handler(CommandHandler("setmedia", set_media_cmd))
+    app.add_handler(CommandHandler("addmedia", add_media_cmd))
     app.add_handler(CommandHandler("clearmedia", clear_media_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))

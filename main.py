@@ -1,11 +1,13 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import time
 from io import BytesIO
 from PIL import Image, ImageEnhance, ImageOps
 from telegram import InputMediaPhoto, InputMediaVideo, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest, TimedOut, NetworkError
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -14,6 +16,9 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 try:
     import pytesseract
@@ -147,6 +152,29 @@ pending_media_batch = {
     "caption_text": "",
     "append": False,
 }
+
+
+async def safe_answer_query(query):
+    if not query:
+        return
+    try:
+        await query.answer()
+    except BadRequest:
+        pass
+    except Exception:
+        pass
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    err = context.error
+    if isinstance(err, BadRequest):
+        msg_low = str(err).lower()
+        if any(k in msg_low for k in ("query is too old", "query id is invalid", "message is not modified", "message to delete not found", "message can't be deleted")):
+            return
+    if isinstance(err, (TimedOut, NetworkError)):
+        logger.warning("Transient Telegram network/timeout error: %s", err)
+        return
+    logger.exception("Unhandled error in bot: %s", err)
 
 
 def register_user(user_id: int | None):
@@ -845,10 +873,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    await safe_answer_query(query)
+    if not query or not query.from_user:
+        return
     user = query.from_user
     data = query.data or ""
-    register_user(user.id if user else None)
+    register_user(user.id)
 
     if data == "back_to_offer":
         try:
@@ -1308,6 +1338,7 @@ async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     load_config()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+    app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("setmsg", set_msg_cmd))

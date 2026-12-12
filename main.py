@@ -34,6 +34,55 @@ CONFIG_FILE = "bot_config.json"
 # 1st: 5 min (300s) -> 2nd: 20 min (1200s) -> 3rd: 1 hour (3600s) -> 4th+: every 4 hours (14400s)
 REJECT_REMINDER_STEPS = [300, 1200, 3600, 14400]
 
+DEFAULT_EXTRA_BUTTONS = [
+    {
+        "label": "Indian desi videos collection village girls — ₹79",
+        "amount": "79",
+        "title": "Indian desi videos collection village girls",
+        "details": (
+            "20% OFF | MRP: ₹99 → ₹79 (You Save ₹20)\n"
+            "UPI: 8910486276@okbizaxis\n"
+            "All Indian desi videos village girls and boy"
+        ),
+    },
+    {
+        "label": "Bhai behen + mom son premium package — ₹119",
+        "amount": "119",
+        "title": "Bhai behen + mom son premium package",
+        "details": "Bhai behen ka pyaar + mom and son ka videos\nMRP: ₹199 → ₹119 (You Save ₹80 — 40% OFF)",
+    },
+    {
+        "label": "Child videos collection — ₹179",
+        "amount": "179",
+        "title": "Child videos collection",
+        "details": "Desi + foreign child videos milenge\nMRP: ₹299 → ₹179 (You Save ₹120 — 40% OFF)",
+    },
+    {
+        "label": "All videos collection ek sathe — ₹300",
+        "amount": "300",
+        "title": "All videos collection ek sathe",
+        "details": "1 lakh + videos collection — All videos price milege ek sath\nMRP: ₹599 → ₹300 (You Save ₹299 — 50% OFF)",
+    },
+    {
+        "label": "Hidden cam mms — ₹98",
+        "amount": "98",
+        "title": "Hidden cam mms",
+        "details": "MRP: ₹150 → ₹98 (35% OFF)",
+    },
+    {
+        "label": "Cute girl pink colour — ₹149",
+        "amount": "149",
+        "title": "Cute girl pink colour",
+        "details": "MRP: ₹270 → ₹149 (45% OFF)",
+    },
+    {
+        "label": "Latest viral content — ₹208",
+        "amount": "208",
+        "title": "Latest viral content",
+        "details": "MRP: ₹320 → ₹208 (35% OFF)",
+    },
+]
+
 APPROVE_2_MESSAGE = (
     "✅ Aapka ₹99 payment screenshot mil gaya hai!\n"
     "Aapke screenshot ko verify karte hi link mil jayegi — kripya panic na karein.\n\n"
@@ -53,15 +102,18 @@ DEFAULT_START_TEXT = (
     "🔸 COLLEGE ROM@NCE \n"
     "🔸 Aunty & Housewife \n\n"
     "Lifetime Access / Free Update\n\n"
-    "💎 FULL ACCESS ONLY AT: ₹99/- ✅"
+    "💎 FULL ACCESS ONLY AT: ₹99/- ✅\n"
+    "👇 Ya neeche se koi bhi special bundle chunein:"
 )
 
 bot_config = {
     "start_text": DEFAULT_START_TEXT,
     "media_items": [],  # [{"type": "photo"|"video", "file_id": "..."}]
+    "extra_buttons": [dict(b) for b in DEFAULT_EXTRA_BUTTONS],
 }
 
 orders = {}
+known_users = set()
 awaiting_screenshot = set()
 admin_pending_reject = {}  # {admin_id: target_user_id}
 admin_pending_approve_msg = {}  # {admin_id: target_user_id}
@@ -77,26 +129,31 @@ pending_media_batch = {
 }
 
 
+def register_user(user_id: int | None):
+    if user_id and user_id != ADMIN_ID:
+        known_users.add(user_id)
+
+
 def format_amount(val: float) -> str:
     return f"{val:.2f}".rstrip("0").rstrip(".")
 
 
-def build_check_payment_message() -> str:
+def build_check_payment_message(price: str = COURSE_PRICE) -> str:
     return (
-        f"📸 Apna payment screenshot yahan bhejein (jisme ₹{COURSE_PRICE} paid dikh raha ho).\n\n"
+        f"📸 Apna payment screenshot yahan bhejein (jisme ₹{price} paid dikh raha ho).\n\n"
         "Hamara system isko automatically verify karta hai — access turant unlock ho jata hai.\n\n"
-        f"📸 Send your payment screenshot here (the one showing ₹{COURSE_PRICE} paid).\n\n"
+        f"📸 Send your payment screenshot here (the one showing ₹{price} paid).\n\n"
         "Our system verifies it automatically — access unlocks instantly."
     )
 
 
-def build_wrong_amount_message(detected_amount: float) -> str:
+def build_wrong_amount_message(detected_amount: float, expected_price: str = COURSE_PRICE) -> str:
     detected_str = format_amount(detected_amount)
     return (
-        f"❌ Aapke screenshot mein ₹{detected_str} dikh raha hai, lekin is order ke liye exact ₹{COURSE_PRICE} chahiye.\n\n"
-        f"QR scan karke exact ₹{COURSE_PRICE} pay karein, phir UPI app ki success screen ka screenshot bhejein — access turant unlock ho jayega.\n\n"
-        f"❌ Your screenshot shows ₹{detected_str} but this order needs exactly ₹{COURSE_PRICE}.\n\n"
-        f"Pay exactly ₹{COURSE_PRICE} by scanning the QR, then send the success screen from your UPI app — access unlocks instantly."
+        f"❌ Aapke screenshot mein ₹{detected_str} dikh raha hai, lekin is order ke liye exact ₹{expected_price} chahiye.\n\n"
+        f"QR scan karke exact ₹{expected_price} pay karein, phir UPI app ki success screen ka screenshot bhejein — access turant unlock ho jayega.\n\n"
+        f"❌ Your screenshot shows ₹{detected_str} but this order needs exactly ₹{expected_price}.\n\n"
+        f"Pay exactly ₹{expected_price} by scanning the QR, then send the success screen from your UPI app — access unlocks instantly."
     )
 
 
@@ -105,16 +162,46 @@ def build_order_id() -> str:
     return f"OD{ADMIN_ID}T{ts_part}"
 
 
-def build_qr_caption(order_id: str) -> str:
+def build_qr_caption(
+    order_id: str,
+    price: str = COURSE_PRICE,
+    title: str = "Main Bundle",
+    details: str = "",
+) -> str:
+    details_block = f"\n📌 {details}\n" if details else "\n"
     return (
-        "Main Bundle\n\n"
-        f"💰 Amount: ₹{COURSE_PRICE} (pay this exact amount)\n"
+        f"✨ {title} ✨\n"
+        f"{details_block}"
+        f"💰 Amount: ₹{price} (pay this exact amount)\n"
         f"🧾 Order: {order_id}\n\n"
         "Scan with any UPI app.\n"
         "On this same phone? Screenshot the QR → open UPI app → Scan → upload from gallery.\n"
         "⏳ Valid for 10 minutes\n\n"
-        "✅ After paying, tap Check Payment and send your payment screenshot — our system verifies it automatically and unlocks access instantly."
+        "✅ After paying, tap Verify Payment and send your payment screenshot — our system verifies it automatically and unlocks access instantly."
     )
+
+
+def _format_button_with_price(label: str, amt: str) -> str:
+    clean_label = label.strip()
+    clean_amt = str(amt or COURSE_PRICE).strip()
+    if f"₹{clean_amt}" in clean_label:
+        return clean_label
+    return f"{clean_label} — ₹{clean_amt}"
+
+
+def build_stacked_buy_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data=f"buy_now:{COURSE_PRICE}")]
+    ]
+    extra_buttons = bot_config.get("extra_buttons") or []
+    for idx, btn in enumerate(extra_buttons):
+        label = (btn.get("label") or "").strip()
+        amt = str(btn.get("amount") or COURSE_PRICE).strip()
+        if label:
+            rows.append([InlineKeyboardButton(_format_button_with_price(label, amt), callback_data=f"buy_now_idx:{idx}:{amt}")])
+    if include_back:
+        rows.append([InlineKeyboardButton("⬅️ Back to Plans", callback_data="back_to_offer")])
+    return InlineKeyboardMarkup(rows)
 
 
 async def safe_delete_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None):
@@ -145,6 +232,18 @@ def load_config():
                     items.append({"type": data["media_type"], "file_id": data["media_file_id"]})
 
                 bot_config["media_items"] = items
+
+                if isinstance(data.get("extra_buttons"), list):
+                    clean_btns = []
+                    for b in data["extra_buttons"]:
+                        if isinstance(b, dict) and b.get("label"):
+                            clean_btns.append({
+                                "label": str(b["label"]).strip(),
+                                "amount": str(b.get("amount") or COURSE_PRICE).strip(),
+                                "title": str(b.get("title") or b["label"]).strip(),
+                                "details": str(b.get("details") or "").strip(),
+                            })
+                    bot_config["extra_buttons"] = clean_btns
         except Exception:
             pass
 
@@ -241,6 +340,30 @@ def schedule_approved_cleanup(context: ContextTypes.DEFAULT_TYPE, user_id: int):
         )
 
 
+async def send_purchase_social_proof(context: ContextTypes.DEFAULT_TYPE, buyer_user_id: int):
+    proof_text = (
+        "🔥 NEW PURCHASE SUCCESS! 🔥\n\n"
+        f"Someone just bought ₹{COURSE_PRICE} Viral Video Bundle and got instant access! 🚀\n\n"
+        "👇 Buy Now to get your access:"
+    )
+    proof_kb = build_stacked_buy_keyboard(include_back=True)
+
+    recipients = set(known_users) | set(orders.keys())
+    recipients.discard(buyer_user_id)
+    recipients.discard(ADMIN_ID)
+
+    for uid in recipients:
+        try:
+            await context.bot.send_message(
+                chat_id=uid,
+                text=proof_text,
+                reply_markup=proof_kb,
+            )
+            await asyncio.sleep(0.05)
+        except Exception:
+            pass
+
+
 def parse_amounts_from_text(text: str) -> list[float]:
     amounts = []
 
@@ -292,15 +415,12 @@ def extract_amounts_from_image(image_bytes: bytes) -> list[float]:
         return []
 
 
-async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
+async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE, include_media: bool = True):
+    reply_markup = build_stacked_buy_keyboard(include_back=False)
     text = bot_config.get("start_text") or DEFAULT_START_TEXT
     items = bot_config.get("media_items") or []
 
-    if items:
+    if include_media and items:
         media_group = []
         for item in items[:10]:
             if item["type"] == "photo":
@@ -313,9 +433,9 @@ async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
                 media=media_group,
             )
 
-    # Offer text + Buy Now button alag message mein taaki click par sirf offer text auto-delete ho
-    await target_message.reply_text(
-        text,
+    await context.bot.send_message(
+        chat_id=target_message.chat_id,
+        text=text,
         reply_markup=reply_markup,
     )
 
@@ -326,7 +446,7 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
 
     order = {
         "order_id": existing.get("order_id") or build_order_id(),
-        "amount": COURSE_PRICE,
+        "amount": existing.get("amount") or COURSE_PRICE,
         "status": "verified",
         "screenshot_id": existing.get("screenshot_id"),
         "wrong_amount": None,
@@ -340,6 +460,7 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
         "verified_at": int(time.time()),
     }
     orders[user_id] = order
+    register_user(user_id)
 
     awaiting_screenshot.discard(user_id)
     admin_pending_reject.pop(ADMIN_ID, None)
@@ -361,12 +482,16 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
     # Approved customer ke messages 2 ghante baad auto-delete honge
     schedule_approved_cleanup(context, user_id)
 
+    # Baaki users ko social proof + Buy Now buttons bhejein
+    await send_purchase_social_proof(context, user_id)
+
 
 async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, reason: str):
     existing = orders.get(user_id) or {}
+    amt = existing.get("amount") or COURSE_PRICE
     orders[user_id] = {
         "order_id": existing.get("order_id") or build_order_id(),
-        "amount": COURSE_PRICE,
+        "amount": amt,
         "status": "rejected",
         "screenshot_id": None,
         "wrong_amount": existing.get("wrong_amount"),
@@ -378,12 +503,13 @@ async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
         "approve_custom_msg_id": existing.get("approve_custom_msg_id"),
         "last_reminder_msg_id": existing.get("last_reminder_msg_id"),
     }
+    register_user(user_id)
 
     awaiting_screenshot.discard(user_id)
     cancel_approved_cleanup_job(context, user_id)
 
     keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{amt}", callback_data=f"buy_now:{amt}")]
     ]
     await context.bot.send_message(
         chat_id=user_id,
@@ -415,8 +541,9 @@ async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
     prev_msg_id = order.get("last_reminder_msg_id")
     await safe_delete_message(context, user_id, prev_msg_id)
 
+    amt = order.get("amount") or COURSE_PRICE
     keyboard = [
-        [InlineKeyboardButton("💳 Buy Now", callback_data="buy_now")]
+        [InlineKeyboardButton("💳 Buy Now", callback_data=f"buy_now:{amt}")]
     ]
     sent_msg = await context.bot.send_message(
         chat_id=user_id,
@@ -507,6 +634,57 @@ async def set_msg_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("✅ /start ka message text save ho gaya!")
 
 
+async def add_btn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    raw_text = update.message.text or ""
+    parts = raw_text.split(None, 1)
+    if len(parts) < 2 or "|" not in parts[1]:
+        await update.message.reply_text(
+            "Use karo:\n/addbtn Bundle Ka Naam | Amount\nExample:\n/addbtn Combo Pack | 149"
+        )
+        return
+
+    label_part, amt_part = parts[1].rsplit("|", 1)
+    title = label_part.strip()
+    amt_clean = re.sub(r"[^\d.]", "", amt_part.strip())
+    if not title or not amt_clean:
+        await update.message.reply_text("Sahi format likho:\n/addbtn Bundle Ka Naam | 99")
+        return
+
+    formatted_label = _format_button_with_price(title, amt_clean)
+    btns = list(bot_config.get("extra_buttons") or [])
+    btns.append({"label": formatted_label, "amount": amt_clean, "title": title, "details": ""})
+    bot_config["extra_buttons"] = btns
+    save_config()
+    await update.message.reply_text(f"✅ Button add ho gaya:\n{formatted_label}")
+
+
+async def list_btns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    btns = bot_config.get("extra_buttons") or []
+    if not btns:
+        await update.message.reply_text("Abhi koi extra button set nahi hai (sirf default ₹99 button hai).")
+        return
+
+    lines = ["🔘 Active Extra Buttons:"]
+    for i, b in enumerate(btns, 1):
+        lines.append(f"{i}. {_format_button_with_price(b.get('label', ''), str(b.get('amount') or COURSE_PRICE))}")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def clear_btns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    bot_config["extra_buttons"] = []
+    save_config()
+    await update.message.reply_text("✅ Extra buttons hata diye gaye hain. Ab sirf main ₹99 button aayega.")
+
+
 async def set_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global active_media_group_id
     if update.effective_user.id != ADMIN_ID:
@@ -571,8 +749,30 @@ async def clear_media_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("✅ Photo/Video hata diya gaya hai. Ab sirf text aayega.")
 
 
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    total_users = len(known_users | set(orders.keys()))
+    verified_count = sum(1 for o in orders.values() if o.get("status") == "verified")
+    rejected_count = sum(1 for o in orders.values() if o.get("status") == "rejected")
+    pending_count = sum(
+        1 for o in orders.values() if o.get("status") in ("pending_screenshot", "under_review", "approved_msg_sent")
+    )
+
+    await update.message.reply_text(
+        "📊 Bot Stats\n\n"
+        f"👥 Total Users: {total_users}\n"
+        f"✅ Verified / Approved: {verified_count}\n"
+        f"⏳ Pending / In Review: {pending_count}\n"
+        f"🚫 Rejected: {rejected_count}\n"
+        f"💰 Base Price: ₹{COURSE_PRICE}"
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await send_bundle_offer(update.message, context)
+    register_user(update.effective_user.id if update.effective_user else None)
+    await send_bundle_offer(update.message, context, include_media=True)
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -580,50 +780,54 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     user = query.from_user
     data = query.data or ""
+    register_user(user.id if user else None)
 
-    if data == "buy_now":
-        # Sirf offer text message ko auto-delete karo
+    if data == "back_to_offer":
         try:
             await query.message.delete()
         except Exception:
+            pass
+        await send_bundle_offer(query.message, context, include_media=False)
+
+    elif data == "buy_now" or data.startswith("buy_now:"):
+        selected_price = COURSE_PRICE
+        if ":" in data:
+            selected_price = data.split(":", 1)[1].strip() or COURSE_PRICE
+        await _open_qr_for_user(
+            query,
+            context,
+            user.id,
+            selected_price,
+            title="BIGGEST VIRAL VIDEO BUNDLE (Full Access)",
+            details="Lifetime Access / Free Update",
+        )
+
+    elif data.startswith("buy_now_idx:"):
+        parts = data.split(":", 2)
+        selected_price = COURSE_PRICE
+        title = "Selected Bundle"
+        details = ""
+        if len(parts) == 3:
             try:
-                await query.message.edit_reply_markup(reply_markup=None)
+                idx = int(parts[1])
+                btns = bot_config.get("extra_buttons") or []
+                if 0 <= idx < len(btns):
+                    btn_obj = btns[idx]
+                    selected_price = str(btn_obj.get("amount") or parts[2] or COURSE_PRICE)
+                    title = str(btn_obj.get("title") or btn_obj.get("label") or title)
+                    details = str(btn_obj.get("details") or "")
+                else:
+                    selected_price = parts[2] or COURSE_PRICE
             except Exception:
-                pass
-
-        existing = orders.get(user.id) or {}
-        await safe_delete_message(context, query.message.chat_id, existing.get("last_reminder_msg_id"))
-        cancel_reminder_job(context, user.id)
-
-        order_id = existing.get("order_id") or build_order_id()
-        orders[user.id] = {
-            "order_id": order_id,
-            "amount": COURSE_PRICE,
-            "status": "pending_screenshot",
-            "screenshot_id": None,
-            "wrong_amount": None,
-            "qr_msg_id": None,
-            "check_msg_id": None,
-            "screenshot_msg_id": None,
-            "status_msg_id": None,
-            "approve_msg_id": None,
-            "approve_custom_msg_id": None,
-            "last_reminder_msg_id": None,
-        }
-        awaiting_screenshot.discard(user.id)
-
-        keyboard = [
-            [InlineKeyboardButton("✅ Check Payment", callback_data="check_payment")]
-        ]
-
-        with open(QR_IMAGE_PATH, "rb") as qr_file:
-            qr_msg = await context.bot.send_photo(
-                chat_id=query.message.chat_id,
-                photo=qr_file,
-                caption=build_qr_caption(order_id),
-                reply_markup=InlineKeyboardMarkup(keyboard),
-            )
-            orders[user.id]["qr_msg_id"] = qr_msg.message_id
+                selected_price = parts[2] or COURSE_PRICE
+        await _open_qr_for_user(
+            query,
+            context,
+            user.id,
+            selected_price,
+            title=title,
+            details=details,
+        )
 
     elif data == "check_payment":
         order = orders.get(user.id)
@@ -631,8 +835,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await grant_channel_access(context, user.id, reply_target=query.message)
             return
 
+        amt = (order.get("amount") if order else None) or COURSE_PRICE
         awaiting_screenshot.add(user.id)
-        check_msg = await query.message.reply_text(build_check_payment_message())
+        check_msg = await query.message.reply_text(build_check_payment_message(amt))
         if user.id in orders:
             orders[user.id]["check_msg_id"] = check_msg.message_id
 
@@ -723,8 +928,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         _, uid_str, code = data.split(":", 2)
         target_user_id = int(uid_str)
+        amt = (orders.get(target_user_id) or {}).get("amount") or COURSE_PRICE
         if code == "wrong_amount":
-            reason = f"Amount galat hai. Kripya exact ₹{COURSE_PRICE} pay karein."
+            reason = f"Amount galat hai. Kripya exact ₹{amt} pay karein."
         else:
             reason = "Screenshot clear nahi hai ya payment verify nahi ho saka. Kripya sahi screenshot bhejein."
 
@@ -737,11 +943,65 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(f"🚫 User {target_user_id} reject ho gaya.\nReason: {reason}")
 
 
+async def _open_qr_for_user(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: int,
+    selected_price: str,
+    title: str = "Main Bundle",
+    details: str = "",
+):
+    # Sirf offer text message ko auto-delete karo
+    try:
+        await query.message.delete()
+    except Exception:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+
+    existing = orders.get(user_id) or {}
+    await safe_delete_message(context, query.message.chat_id, existing.get("last_reminder_msg_id"))
+    cancel_reminder_job(context, user_id)
+
+    order_id = existing.get("order_id") or build_order_id()
+    orders[user_id] = {
+        "order_id": order_id,
+        "amount": selected_price,
+        "status": "pending_screenshot",
+        "screenshot_id": None,
+        "wrong_amount": None,
+        "qr_msg_id": None,
+        "check_msg_id": None,
+        "screenshot_msg_id": None,
+        "status_msg_id": None,
+        "approve_msg_id": None,
+        "approve_custom_msg_id": None,
+        "last_reminder_msg_id": None,
+    }
+    awaiting_screenshot.discard(user_id)
+
+    keyboard = [
+        [InlineKeyboardButton("✅ Verify Payment", callback_data="check_payment")],
+        [InlineKeyboardButton("⬅️ Back to Plans", callback_data="back_to_offer")],
+    ]
+
+    with open(QR_IMAGE_PATH, "rb") as qr_file:
+        qr_msg = await context.bot.send_photo(
+            chat_id=query.message.chat_id,
+            photo=qr_file,
+            caption=build_qr_caption(order_id, selected_price, title=title, details=details),
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+        orders[user_id]["qr_msg_id"] = qr_msg.message_id
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     msg = update.message
     if not msg or not msg.text:
         return
+    register_user(user.id if user else None)
 
     if user.id == ADMIN_ID:
         text = msg.text.strip()
@@ -789,6 +1049,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     msg = update.message
     photo_file_id = msg.photo[-1].file_id
+    register_user(user.id if user else None)
 
     if user.id == ADMIN_ID:
         if msg.caption:
@@ -813,24 +1074,30 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     img_bytes = await tg_file.download_as_bytearray()
     amounts = extract_amounts_from_image(bytes(img_bytes))
 
-    matched_exact = any(abs(a - TARGET_AMOUNT) < 0.01 for a in amounts)
+    existing_order = orders.get(user.id) or {}
+    expected_price = str(existing_order.get("amount") or COURSE_PRICE)
+    try:
+        target_amt = float(expected_price)
+    except ValueError:
+        target_amt = TARGET_AMOUNT
+
+    matched_exact = any(abs(a - target_amt) < 0.01 for a in amounts)
     wrong_val = None
     if not matched_exact and amounts:
         wrong_val = amounts[0]
 
-    existing_order = orders.get(user.id) or {}
     order_id = existing_order.get("order_id") or build_order_id()
 
     if wrong_val is not None:
-        status_msg = await msg.reply_text(build_wrong_amount_message(wrong_val))
+        status_msg = await msg.reply_text(build_wrong_amount_message(wrong_val, expected_price))
     else:
         status_msg = await msg.reply_text(
-            "📸 Screenshot mil gaya! Admin verify karega — Check Payment dabate rahein."
+            "📸 Screenshot mil gaya! Admin verify karega — Verify Payment dabate rahein."
         )
 
     orders[user.id] = {
         "order_id": order_id,
-        "amount": COURSE_PRICE,
+        "amount": expected_price,
         "status": "under_review",
         "screenshot_id": photo_file_id,
         "wrong_amount": wrong_val,
@@ -864,7 +1131,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Order ID: {order_id}\n"
             f"User: @{user.username or user.first_name}\n"
             f"User ID: {user.id}\n"
-            f"Required: ₹{COURSE_PRICE}\n"
+            f"Required: ₹{expected_price}\n"
             f"Detected: {detected_str}\n\n"
             "Neeche button dabayein ya command use karein:\n"
             f"/approve {user.id}\n"
@@ -877,6 +1144,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     msg = update.message
+    register_user(user.id if user else None)
     if user.id == ADMIN_ID:
         if msg.caption:
             cap = msg.caption.strip()
@@ -932,8 +1200,9 @@ async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Sahi numeric user_id likho.")
         return
 
+    amt = (orders.get(target_user_id) or {}).get("amount") or COURSE_PRICE
     reason = parts[2].strip() if len(parts) > 2 and parts[2].strip() else (
-        f"Payment verify nahi ho saka. Kripya sahi ₹{COURSE_PRICE} ka payment screenshot bhejein."
+        f"Payment verify nahi ho saka. Kripya sahi ₹{amt} ka payment screenshot bhejein."
     )
 
     admin_pending_reject.pop(ADMIN_ID, None)
@@ -947,7 +1216,11 @@ def main():
     load_config()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("setmsg", set_msg_cmd))
+    app.add_handler(CommandHandler("addbtn", add_btn_cmd))
+    app.add_handler(CommandHandler("listbtns", list_btns_cmd))
+    app.add_handler(CommandHandler("clearbtns", clear_btns_cmd))
     app.add_handler(CommandHandler("setmedia", set_media_cmd))
     app.add_handler(CommandHandler("addmedia", add_media_cmd))
     app.add_handler(CommandHandler("clearmedia", clear_media_cmd))

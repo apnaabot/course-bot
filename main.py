@@ -26,60 +26,80 @@ ADMIN_ID = 6346843948
 PRIVATE_CHANNEL_ID = -1005690313640
 QR_IMAGE_PATH = "upi_qr.jpg"
 COURSE_PRICE = "99"
+COURSE_MRP = "299"
 TARGET_AMOUNT = float(COURSE_PRICE)
 APPROVE_CLEANUP_DELAY_SECONDS = 7200  # 2 ghante baad approved/custom msg auto-delete
+SOCIAL_PROOF_CLEANUP_DELAY_SECONDS = 7200  # 2 ghante baad social proof msg auto-delete
 CONFIG_FILE = "bot_config.json"
 
 # Reject wale customer ke liye reminder intervals (seconds):
 # 1st: 5 min (300s) -> 2nd: 20 min (1200s) -> 3rd: 1 hour (3600s) -> 4th+: every 4 hours (14400s)
 REJECT_REMINDER_STEPS = [300, 1200, 3600, 14400]
 
+
+def strike_text(val: str) -> str:
+    return "".join(ch + "\u0336" for ch in str(val).strip())
+
+
+def calc_off_percent(mrp_str: str, offer_str: str) -> int:
+    try:
+        mrp_val = float(mrp_str)
+        offer_val = float(offer_str)
+        if mrp_val > offer_val > 0:
+            pct = round(((mrp_val - offer_val) / mrp_val) * 100)
+            return max(5, min(95, pct))
+    except Exception:
+        pass
+    return 50
+
+
+def format_price_discount(mrp: str, offer: str, off_pct: int | None = None) -> str:
+    pct = off_pct if off_pct is not None else calc_off_percent(mrp, offer)
+    return f"₹{strike_text(mrp)} ₹{offer} ({pct}% OFF)"
+
+
 DEFAULT_EXTRA_BUTTONS = [
     {
-        "label": "Indian desi videos collection village girls — ₹79",
+        "title": "Mo0n&son",
         "amount": "79",
-        "title": "Indian desi videos collection village girls",
-        "details": (
-            "20% OFF | MRP: ₹99 → ₹79 (You Save ₹20)\n"
-            "UPI: 8910486276@okbizaxis\n"
-            "All Indian desi videos village girls and boy"
-        ),
+        "mrp": "159",
+        "off_pct": 75,
+        "details": "Full v!deo 50,000 direct",
     },
     {
-        "label": "Bhai behen + mom son premium package — ₹119",
-        "amount": "119",
-        "title": "Bhai behen + mom son premium package",
-        "details": "Bhai behen ka pyaar + mom and son ka videos\nMRP: ₹199 → ₹119 (You Save ₹80 — 40% OFF)",
+        "title": "Child pack",
+        "amount": "89",
+        "mrp": "179",
+        "off_pct": 50,
+        "details": "Full v!deo 40,000 direct",
     },
     {
-        "label": "Child videos collection — ₹179",
-        "amount": "179",
-        "title": "Child videos collection",
-        "details": "Desi + foreign child videos milenge\nMRP: ₹299 → ₹179 (You Save ₹120 — 40% OFF)",
+        "title": "Indian Desi",
+        "amount": "79",
+        "mrp": "159",
+        "off_pct": 50,
+        "details": "Full v!deo 55,000 direct",
     },
     {
-        "label": "All videos collection ek sathe — ₹300",
-        "amount": "300",
-        "title": "All videos collection ek sathe",
-        "details": "1 lakh + videos collection — All videos price milege ek sath\nMRP: ₹599 → ₹300 (You Save ₹299 — 50% OFF)",
+        "title": "R4P₹ IND!AN",
+        "amount": "89",
+        "mrp": "179",
+        "off_pct": 50,
+        "details": "Full v!deo 35,000 direct",
     },
     {
-        "label": "Hidden cam mms — ₹98",
-        "amount": "98",
-        "title": "Hidden cam mms",
-        "details": "MRP: ₹150 → ₹98 (35% OFF)",
+        "title": "BROTHER& S!STER",
+        "amount": "99",
+        "mrp": "199",
+        "off_pct": 50,
+        "details": "Full v!deo 45,000 direct",
     },
     {
-        "label": "Cute girl pink colour — ₹149",
-        "amount": "149",
-        "title": "Cute girl pink colour",
-        "details": "MRP: ₹270 → ₹149 (45% OFF)",
-    },
-    {
-        "label": "Latest viral content — ₹208",
-        "amount": "208",
-        "title": "Latest viral content",
-        "details": "MRP: ₹320 → ₹208 (35% OFF)",
+        "title": "All in one",
+        "amount": "200",
+        "mrp": "800",
+        "off_pct": 75,
+        "details": "Full v!deo 1,00,000+ direct — All Bundles Ek Saath",
     },
 ]
 
@@ -102,7 +122,7 @@ DEFAULT_START_TEXT = (
     "🔸 COLLEGE ROM@NCE \n"
     "🔸 Aunty & Housewife \n\n"
     "Lifetime Access / Free Update\n\n"
-    "💎 FULL ACCESS ONLY AT: ₹99/- ✅\n"
+    f"💎 FULL ACCESS ONLY AT: {format_price_discount(COURSE_MRP, COURSE_PRICE, 67)} ✅\n"
     "👇 Ya neeche se koi bhi special bundle chunein:"
 )
 
@@ -165,40 +185,44 @@ def build_order_id() -> str:
 def build_qr_caption(
     order_id: str,
     price: str = COURSE_PRICE,
+    mrp: str = COURSE_MRP,
+    off_pct: int | None = None,
     title: str = "Main Bundle",
-    details: str = "",
+    details: str = "Full v!deo 50,000 direct",
 ) -> str:
-    details_block = f"\n📌 {details}\n" if details else "\n"
+    price_line = format_price_discount(mrp, price, off_pct)
+    clean_details = details.strip() or "Full v!deo 50,000 direct"
     return (
-        f"✨ {title} ✨\n"
-        f"{details_block}"
-        f"💰 Amount: ₹{price} (pay this exact amount)\n"
-        f"🧾 Order: {order_id}\n\n"
-        "Scan with any UPI app.\n"
-        "On this same phone? Screenshot the QR → open UPI app → Scan → upload from gallery.\n"
-        "⏳ Valid for 10 minutes\n\n"
-        "✅ After paying, tap Verify Payment and send your payment screenshot — our system verifies it automatically and unlocks access instantly."
+        f"{title}\n\n"
+        f"💰 Price: {price_line}\n"
+        f"📝 📌 {clean_details}\n"
+        f"⬇️ Tap below to pay & get your link instantly!.\n\n"
+        f"🧾 Order: {order_id}\n"
+        "⏳ Valid for 10 minutes\n"
+        "Scan with any UPI app (screenshot QR → UPI app → Scan from gallery)."
     )
 
 
-def _format_button_with_price(label: str, amt: str) -> str:
-    clean_label = label.strip()
-    clean_amt = str(amt or COURSE_PRICE).strip()
-    if f"₹{clean_amt}" in clean_label:
-        return clean_label
-    return f"{clean_label} — ₹{clean_amt}"
+def _format_button_label(title: str, amt: str, mrp: str, off_pct: int | None = None) -> str:
+    clean_title = re.sub(r"\s*—\s*₹.*$", "", title.strip()).strip()
+    price_part = format_price_discount(mrp, amt, off_pct)
+    return f"{clean_title} — {price_part}"
 
 
 def build_stacked_buy_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
+    main_label = _format_button_label("Buy Now", COURSE_PRICE, COURSE_MRP, 67)
     rows = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data=f"buy_now:{COURSE_PRICE}")]
+        [InlineKeyboardButton(main_label, callback_data=f"buy_now:{COURSE_PRICE}:{COURSE_MRP}:67")]
     ]
     extra_buttons = bot_config.get("extra_buttons") or []
     for idx, btn in enumerate(extra_buttons):
-        label = (btn.get("label") or "").strip()
+        title = (btn.get("title") or btn.get("label") or "").strip()
         amt = str(btn.get("amount") or COURSE_PRICE).strip()
-        if label:
-            rows.append([InlineKeyboardButton(_format_button_with_price(label, amt), callback_data=f"buy_now_idx:{idx}:{amt}")])
+        mrp = str(btn.get("mrp") or str(max(int(float(amt)) * 2, int(float(amt)) + 80))).strip()
+        off_pct = btn.get("off_pct")
+        if title:
+            label = _format_button_label(title, amt, mrp, off_pct)
+            rows.append([InlineKeyboardButton(label, callback_data=f"buy_now_idx:{idx}:{amt}")])
     if include_back:
         rows.append([InlineKeyboardButton("⬅️ Back to Plans", callback_data="back_to_offer")])
     return InlineKeyboardMarkup(rows)
@@ -236,11 +260,17 @@ def load_config():
                 if isinstance(data.get("extra_buttons"), list):
                     clean_btns = []
                     for b in data["extra_buttons"]:
-                        if isinstance(b, dict) and b.get("label"):
+                        if isinstance(b, dict) and (b.get("title") or b.get("label")):
+                            amt = str(b.get("amount") or COURSE_PRICE).strip()
+                            mrp = str(b.get("mrp") or str(max(int(float(amt)) * 2, int(float(amt)) + 80))).strip()
+                            title = str(b.get("title") or b.get("label")).strip()
+                            off_val = b.get("off_pct")
                             clean_btns.append({
-                                "label": str(b["label"]).strip(),
-                                "amount": str(b.get("amount") or COURSE_PRICE).strip(),
-                                "title": str(b.get("title") or b["label"]).strip(),
+                                "title": title,
+                                "label": _format_button_label(title, amt, mrp, off_val),
+                                "amount": amt,
+                                "mrp": mrp,
+                                "off_pct": off_val,
                                 "details": str(b.get("details") or "").strip(),
                             })
                     bot_config["extra_buttons"] = clean_btns
@@ -340,6 +370,24 @@ def schedule_approved_cleanup(context: ContextTypes.DEFAULT_TYPE, user_id: int):
         )
 
 
+async def cleanup_social_proof_message(context: ContextTypes.DEFAULT_TYPE):
+    job_data = context.job.data or {}
+    chat_id = job_data.get("chat_id")
+    message_id = job_data.get("message_id")
+    if chat_id and message_id:
+        await safe_delete_message(context, chat_id, message_id)
+
+
+def schedule_social_proof_cleanup(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int):
+    if context.job_queue and chat_id and message_id:
+        context.job_queue.run_once(
+            cleanup_social_proof_message,
+            when=SOCIAL_PROOF_CLEANUP_DELAY_SECONDS,
+            data={"chat_id": chat_id, "message_id": message_id},
+            name=f"social_proof_{chat_id}_{message_id}",
+        )
+
+
 async def send_purchase_social_proof(context: ContextTypes.DEFAULT_TYPE, buyer_user_id: int):
     proof_text = (
         "🔥 NEW PURCHASE SUCCESS! 🔥\n\n"
@@ -348,17 +396,23 @@ async def send_purchase_social_proof(context: ContextTypes.DEFAULT_TYPE, buyer_u
     )
     proof_kb = build_stacked_buy_keyboard(include_back=True)
 
-    recipients = set(known_users) | set(orders.keys())
-    recipients.discard(buyer_user_id)
-    recipients.discard(ADMIN_ID)
+    # Approve hue ('verified') customers aur ADMIN_ID ko chhod kar sabhi ko bhejein
+    all_candidates = (set(known_users) | set(orders.keys())) - {buyer_user_id, ADMIN_ID}
+    recipients = [
+        uid
+        for uid in all_candidates
+        if (orders.get(uid) or {}).get("status") != "verified"
+    ]
 
     for uid in recipients:
         try:
-            await context.bot.send_message(
+            sent_proof = await context.bot.send_message(
                 chat_id=uid,
                 text=proof_text,
                 reply_markup=proof_kb,
             )
+            if sent_proof:
+                schedule_social_proof_cleanup(context, uid, sent_proof.message_id)
             await asyncio.sleep(0.05)
         except Exception:
             pass
@@ -482,7 +536,7 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
     # Approved customer ke messages 2 ghante baad auto-delete honge
     schedule_approved_cleanup(context, user_id)
 
-    # Baaki users ko social proof + Buy Now buttons bhejein
+    # Approve hue customers ko chhod kar sabhi ko social proof bhejein (2 ghante baad auto-delete hoga)
     await send_purchase_social_proof(context, user_id)
 
 
@@ -509,7 +563,7 @@ async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     cancel_approved_cleanup_job(context, user_id)
 
     keyboard = [
-        [InlineKeyboardButton(f"🛒 Buy Now — ₹{amt}", callback_data=f"buy_now:{amt}")]
+        [InlineKeyboardButton(f"🛒 Buy Now — ₹{amt}", callback_data=f"buy_now:{amt}:{COURSE_MRP}:67")]
     ]
     await context.bot.send_message(
         chat_id=user_id,
@@ -543,7 +597,7 @@ async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
 
     amt = order.get("amount") or COURSE_PRICE
     keyboard = [
-        [InlineKeyboardButton("💳 Buy Now", callback_data=f"buy_now:{amt}")]
+        [InlineKeyboardButton("💳 Buy Now", callback_data=f"buy_now:{amt}:{COURSE_MRP}:67")]
     ]
     sent_msg = await context.bot.send_message(
         chat_id=user_id,
@@ -642,20 +696,32 @@ async def add_btn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = raw_text.split(None, 1)
     if len(parts) < 2 or "|" not in parts[1]:
         await update.message.reply_text(
-            "Use karo:\n/addbtn Bundle Ka Naam | Amount\nExample:\n/addbtn Combo Pack | 149"
+            "Use karo:\n/addbtn Bundle Ka Naam | OfferPrice | MRP\nExample:\n/addbtn Combo Pack | 99 | 199"
         )
         return
 
-    label_part, amt_part = parts[1].rsplit("|", 1)
-    title = label_part.strip()
-    amt_clean = re.sub(r"[^\d.]", "", amt_part.strip())
+    segments = [s.strip() for s in parts[1].split("|")]
+    title = segments[0]
+    amt_clean = re.sub(r"[^\d.]", "", segments[1]) if len(segments) >= 2 else ""
     if not title or not amt_clean:
-        await update.message.reply_text("Sahi format likho:\n/addbtn Bundle Ka Naam | 99")
+        await update.message.reply_text("Sahi format likho:\n/addbtn Bundle Ka Naam | 99 | 199")
         return
 
-    formatted_label = _format_button_with_price(title, amt_clean)
+    mrp_clean = re.sub(r"[^\d.]", "", segments[2]) if len(segments) >= 3 and segments[2] else ""
+    if not mrp_clean:
+        mrp_clean = str(max(int(float(amt_clean)) * 2, int(float(amt_clean)) + 80))
+
+    pct = calc_off_percent(mrp_clean, amt_clean)
+    formatted_label = _format_button_label(title, amt_clean, mrp_clean, pct)
     btns = list(bot_config.get("extra_buttons") or [])
-    btns.append({"label": formatted_label, "amount": amt_clean, "title": title, "details": ""})
+    btns.append({
+        "title": title,
+        "label": formatted_label,
+        "amount": amt_clean,
+        "mrp": mrp_clean,
+        "off_pct": pct,
+        "details": f"Full v!deo 50,000 direct — {title}",
+    })
     bot_config["extra_buttons"] = btns
     save_config()
     await update.message.reply_text(f"✅ Button add ho gaya:\n{formatted_label}")
@@ -672,7 +738,9 @@ async def list_btns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     lines = ["🔘 Active Extra Buttons:"]
     for i, b in enumerate(btns, 1):
-        lines.append(f"{i}. {_format_button_with_price(b.get('label', ''), str(b.get('amount') or COURSE_PRICE))}")
+        amt = str(b.get("amount") or COURSE_PRICE)
+        mrp = str(b.get("mrp") or str(max(int(float(amt)) * 2, int(float(amt)) + 80)))
+        lines.append(f"{i}. {_format_button_label(b.get('title') or b.get('label', ''), amt, mrp, b.get('off_pct'))}")
     await update.message.reply_text("\n".join(lines))
 
 
@@ -791,22 +859,34 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "buy_now" or data.startswith("buy_now:"):
         selected_price = COURSE_PRICE
-        if ":" in data:
-            selected_price = data.split(":", 1)[1].strip() or COURSE_PRICE
+        selected_mrp = COURSE_MRP
+        selected_pct = 67
+        if data.startswith("buy_now:"):
+            parts = data.split(":")
+            if len(parts) >= 2 and parts[1].strip():
+                selected_price = parts[1].strip()
+            if len(parts) >= 3 and parts[2].strip():
+                selected_mrp = parts[2].strip()
+            if len(parts) >= 4 and parts[3].strip().isdigit():
+                selected_pct = int(parts[3].strip())
         await _open_qr_for_user(
             query,
             context,
             user.id,
             selected_price,
-            title="BIGGEST VIRAL VIDEO BUNDLE (Full Access)",
-            details="Lifetime Access / Free Update",
+            mrp=selected_mrp,
+            off_pct=selected_pct,
+            title="BIGGEST VIRAL VIDEO BUNDLE",
+            details="Full v!deo 50,000 direct — Lifetime Access / Free Update",
         )
 
     elif data.startswith("buy_now_idx:"):
         parts = data.split(":", 2)
         selected_price = COURSE_PRICE
+        selected_mrp = COURSE_MRP
+        selected_pct = None
         title = "Selected Bundle"
-        details = ""
+        details = "Full v!deo 50,000 direct"
         if len(parts) == 3:
             try:
                 idx = int(parts[1])
@@ -814,8 +894,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if 0 <= idx < len(btns):
                     btn_obj = btns[idx]
                     selected_price = str(btn_obj.get("amount") or parts[2] or COURSE_PRICE)
+                    selected_mrp = str(btn_obj.get("mrp") or str(max(int(float(selected_price)) * 2, int(float(selected_price)) + 80)))
+                    selected_pct = btn_obj.get("off_pct")
                     title = str(btn_obj.get("title") or btn_obj.get("label") or title)
-                    details = str(btn_obj.get("details") or "")
+                    details = str(btn_obj.get("details") or details)
                 else:
                     selected_price = parts[2] or COURSE_PRICE
             except Exception:
@@ -825,6 +907,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context,
             user.id,
             selected_price,
+            mrp=selected_mrp,
+            off_pct=selected_pct,
             title=title,
             details=details,
         )
@@ -948,8 +1032,10 @@ async def _open_qr_for_user(
     context: ContextTypes.DEFAULT_TYPE,
     user_id: int,
     selected_price: str,
+    mrp: str = COURSE_MRP,
+    off_pct: int | None = None,
     title: str = "Main Bundle",
-    details: str = "",
+    details: str = "Full v!deo 50,000 direct",
 ):
     # Sirf offer text message ko auto-delete karo
     try:
@@ -990,7 +1076,14 @@ async def _open_qr_for_user(
         qr_msg = await context.bot.send_photo(
             chat_id=query.message.chat_id,
             photo=qr_file,
-            caption=build_qr_caption(order_id, selected_price, title=title, details=details),
+            caption=build_qr_caption(
+                order_id,
+                selected_price,
+                mrp=mrp,
+                off_pct=off_pct,
+                title=title,
+                details=details,
+            ),
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
         orders[user_id]["qr_msg_id"] = qr_msg.message_id

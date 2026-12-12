@@ -27,8 +27,18 @@ PRIVATE_CHANNEL_ID = -1005690313640
 QR_IMAGE_PATH = "upi_qr.jpg"
 COURSE_PRICE = "99"
 TARGET_AMOUNT = float(COURSE_PRICE)
-REMINDER_DELAY_SECONDS = 300  # 5 minute baad reminder
+APPROVE_CLEANUP_DELAY_SECONDS = 7200  # 2 ghante baad approved/custom msg auto-delete
 CONFIG_FILE = "bot_config.json"
+
+# Reject wale customer ke liye reminder intervals (seconds):
+# 1st: 5 min (300s) -> 2nd: 20 min (1200s) -> 3rd: 1 hour (3600s) -> 4th+: every 4 hours (14400s)
+REJECT_REMINDER_STEPS = [300, 1200, 3600, 14400]
+
+APPROVE_2_MESSAGE = (
+    "✅ Aapka ₹99 payment screenshot mil gaya hai!\n"
+    "Aapke screenshot ko verify karte hi link mil jayegi — kripya panic na karein.\n\n"
+    "⏳ Your ₹99 payment screenshot is received; your access link will be sent as soon as it is verified."
+)
 
 DEFAULT_START_TEXT = (
     "🔥 BIGGEST VIRAL VIDEO BUNDLE 🔥\n"
@@ -54,6 +64,7 @@ bot_config = {
 orders = {}
 awaiting_screenshot = set()
 admin_pending_reject = {}  # {admin_id: target_user_id}
+admin_pending_approve_msg = {}  # {admin_id: target_user_id}
 
 # Album / batch state
 active_media_group_id = None
@@ -106,6 +117,15 @@ def build_qr_caption(order_id: str) -> str:
     )
 
 
+async def safe_delete_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None):
+    if not message_id:
+        return
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
+
+
 def load_config():
     global bot_config
     if os.path.exists(CONFIG_FILE):
@@ -148,6 +168,77 @@ def cancel_reminder_job(context: ContextTypes.DEFAULT_TYPE, user_id: int):
     if context.job_queue:
         for job in context.job_queue.get_jobs_by_name(job_name):
             job.schedule_removal()
+
+
+def get_reject_delay_for_step(step_index: int) -> int:
+    if step_index < len(REJECT_REMINDER_STEPS):
+        return REJECT_REMINDER_STEPS[step_index]
+    return REJECT_REMINDER_STEPS[-1]
+
+
+def schedule_reject_reminder(context: ContextTypes.DEFAULT_TYPE, user_id: int, step_index: int = 0):
+    cancel_reminder_job(context, user_id)
+    order = orders.get(user_id)
+    if not order or order.get("status") != "rejected":
+        return
+
+    delay = get_reject_delay_for_step(step_index)
+    if context.job_queue:
+        context.job_queue.run_once(
+            send_waiting_reminder,
+            when=delay,
+            data={"user_id": user_id, "step": step_index},
+            name=f"reminder_{user_id}",
+        )
+
+
+def cancel_approved_cleanup_job(context: ContextTypes.DEFAULT_TYPE, user_id: int):
+    job_name = f"approved_cleanup_{user_id}"
+    if context.job_queue:
+        for job in context.job_queue.get_jobs_by_name(job_name):
+            job.schedule_removal()
+
+
+async def cleanup_approved_customer_messages(context: ContextTypes.DEFAULT_TYPE):
+    job_data = context.job.data or {}
+    user_id = job_data.get("user_id")
+    if not user_id:
+        return
+
+    order = orders.get(user_id)
+    if not order:
+        return
+
+    msg_ids = [
+        order.get("qr_msg_id"),
+        order.get("check_msg_id"),
+        order.get("screenshot_msg_id"),
+        order.get("status_msg_id"),
+        order.get("approve_msg_id"),
+        order.get("approve_custom_msg_id"),
+        order.get("last_reminder_msg_id"),
+    ]
+    for mid in msg_ids:
+        await safe_delete_message(context, user_id, mid)
+
+    order["qr_msg_id"] = None
+    order["check_msg_id"] = None
+    order["screenshot_msg_id"] = None
+    order["status_msg_id"] = None
+    order["approve_msg_id"] = None
+    order["approve_custom_msg_id"] = None
+    order["last_reminder_msg_id"] = None
+
+
+def schedule_approved_cleanup(context: ContextTypes.DEFAULT_TYPE, user_id: int):
+    cancel_approved_cleanup_job(context, user_id)
+    if context.job_queue:
+        context.job_queue.run_once(
+            cleanup_approved_customer_messages,
+            when=APPROVE_CLEANUP_DELAY_SECONDS,
+            data={"user_id": user_id},
+            name=f"approved_cleanup_{user_id}",
+        )
 
 
 def parse_amounts_from_text(text: str) -> list[float]:
@@ -230,21 +321,29 @@ async def send_bundle_offer(target_message, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int, reply_target=None):
-    if user_id not in orders:
-        orders[user_id] = {
-            "order_id": build_order_id(),
-            "amount": COURSE_PRICE,
-            "status": "verified",
-            "screenshot_id": None,
-            "wrong_amount": None,
-        }
-    else:
-        orders[user_id]["amount"] = COURSE_PRICE
-        orders[user_id]["status"] = "verified"
-        orders[user_id]["wrong_amount"] = None
+    existing = orders.get(user_id) or {}
+    await safe_delete_message(context, user_id, existing.get("last_reminder_msg_id"))
+
+    order = {
+        "order_id": existing.get("order_id") or build_order_id(),
+        "amount": COURSE_PRICE,
+        "status": "verified",
+        "screenshot_id": existing.get("screenshot_id"),
+        "wrong_amount": None,
+        "qr_msg_id": existing.get("qr_msg_id"),
+        "check_msg_id": existing.get("check_msg_id"),
+        "screenshot_msg_id": existing.get("screenshot_msg_id"),
+        "status_msg_id": existing.get("status_msg_id"),
+        "approve_msg_id": existing.get("approve_msg_id"),
+        "approve_custom_msg_id": existing.get("approve_custom_msg_id"),
+        "last_reminder_msg_id": None,
+        "verified_at": int(time.time()),
+    }
+    orders[user_id] = order
 
     awaiting_screenshot.discard(user_id)
     admin_pending_reject.pop(ADMIN_ID, None)
+    admin_pending_approve_msg.pop(ADMIN_ID, None)
     cancel_reminder_job(context, user_id)
 
     invite_link = await context.bot.create_chat_invite_link(
@@ -252,18 +351,36 @@ async def grant_channel_access(context: ContextTypes.DEFAULT_TYPE, user_id: int,
     )
     msg_text = f"🎉 Payment verify ho gaya! Channel join karo:\n{invite_link.invite_link}"
     if reply_target:
-        await reply_target.reply_text(msg_text)
+        sent_msg = await reply_target.reply_text(msg_text)
     else:
-        await context.bot.send_message(chat_id=user_id, text=msg_text)
+        sent_msg = await context.bot.send_message(chat_id=user_id, text=msg_text)
+
+    if sent_msg:
+        order["approve_msg_id"] = sent_msg.message_id
+
+    # Approved customer ke messages 2 ghante baad auto-delete honge
+    schedule_approved_cleanup(context, user_id)
 
 
 async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, reason: str):
-    if user_id in orders:
-        orders[user_id]["status"] = "rejected"
-        orders[user_id]["screenshot_id"] = None
+    existing = orders.get(user_id) or {}
+    orders[user_id] = {
+        "order_id": existing.get("order_id") or build_order_id(),
+        "amount": COURSE_PRICE,
+        "status": "rejected",
+        "screenshot_id": None,
+        "wrong_amount": existing.get("wrong_amount"),
+        "qr_msg_id": existing.get("qr_msg_id"),
+        "check_msg_id": existing.get("check_msg_id"),
+        "screenshot_msg_id": existing.get("screenshot_msg_id"),
+        "status_msg_id": existing.get("status_msg_id"),
+        "approve_msg_id": None,
+        "approve_custom_msg_id": existing.get("approve_custom_msg_id"),
+        "last_reminder_msg_id": existing.get("last_reminder_msg_id"),
+    }
 
     awaiting_screenshot.discard(user_id)
-    cancel_reminder_job(context, user_id)
+    cancel_approved_cleanup_job(context, user_id)
 
     keyboard = [
         [InlineKeyboardButton(f"🛒 Buy Now — ₹{COURSE_PRICE}", callback_data="buy_now")]
@@ -278,23 +395,38 @@ async def send_reject_to_user(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
+    # Reject wale customer ke liye reminder sequence shuru: 5m -> 20m -> 1h -> har 4h
+    schedule_reject_reminder(context, user_id, step_index=0)
+
 
 async def send_waiting_reminder(context: ContextTypes.DEFAULT_TYPE):
-    job_data = context.job.data
-    user_id = job_data["user_id"]
+    job_data = context.job.data or {}
+    user_id = job_data.get("user_id")
+    step_index = int(job_data.get("step", 0))
+    if not user_id:
+        return
 
     order = orders.get(user_id)
-    if not order or order["status"] in ("verified", "rejected"):
+    # Sirf 'rejected' customer ke liye still-pending reminder chalega
+    if not order or order.get("status") != "rejected":
         return
+
+    # Pehle ka still-pending msg auto-delete karein
+    prev_msg_id = order.get("last_reminder_msg_id")
+    await safe_delete_message(context, user_id, prev_msg_id)
 
     keyboard = [
         [InlineKeyboardButton("💳 Buy Now", callback_data="buy_now")]
     ]
-    await context.bot.send_message(
+    sent_msg = await context.bot.send_message(
         chat_id=user_id,
         text="❌ Your payment was not completed and is still pending. Tap Buy Now to complete your order.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
+    order["last_reminder_msg_id"] = sent_msg.message_id if sent_msg else None
+
+    # Agla reminder schedule karein (5m -> 20m -> 1h -> every 4h)
+    schedule_reject_reminder(context, user_id, step_index=step_index + 1)
 
 
 async def _flush_media_batch(context: ContextTypes.DEFAULT_TYPE):
@@ -459,36 +591,39 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass
 
-        order_id = build_order_id()
+        existing = orders.get(user.id) or {}
+        await safe_delete_message(context, query.message.chat_id, existing.get("last_reminder_msg_id"))
+        cancel_reminder_job(context, user.id)
+
+        order_id = existing.get("order_id") or build_order_id()
         orders[user.id] = {
             "order_id": order_id,
             "amount": COURSE_PRICE,
             "status": "pending_screenshot",
             "screenshot_id": None,
             "wrong_amount": None,
+            "qr_msg_id": None,
+            "check_msg_id": None,
+            "screenshot_msg_id": None,
+            "status_msg_id": None,
+            "approve_msg_id": None,
+            "approve_custom_msg_id": None,
+            "last_reminder_msg_id": None,
         }
         awaiting_screenshot.discard(user.id)
-
-        cancel_reminder_job(context, user.id)
-        if context.job_queue:
-            context.job_queue.run_once(
-                send_waiting_reminder,
-                when=REMINDER_DELAY_SECONDS,
-                data={"user_id": user.id, "price": COURSE_PRICE},
-                name=f"reminder_{user.id}",
-            )
 
         keyboard = [
             [InlineKeyboardButton("✅ Check Payment", callback_data="check_payment")]
         ]
 
         with open(QR_IMAGE_PATH, "rb") as qr_file:
-            await context.bot.send_photo(
+            qr_msg = await context.bot.send_photo(
                 chat_id=query.message.chat_id,
                 photo=qr_file,
                 caption=build_qr_caption(order_id),
                 reply_markup=InlineKeyboardMarkup(keyboard),
             )
+            orders[user.id]["qr_msg_id"] = qr_msg.message_id
 
     elif data == "check_payment":
         order = orders.get(user.id)
@@ -497,7 +632,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         awaiting_screenshot.add(user.id)
-        await query.message.reply_text(build_check_payment_message())
+        check_msg = await query.message.reply_text(build_check_payment_message())
+        if user.id in orders:
+            orders[user.id]["check_msg_id"] = check_msg.message_id
 
     elif data.startswith("adm_approve:"):
         if user.id != ADMIN_ID:
@@ -510,10 +647,59 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         await query.message.reply_text(f"✅ User {target_user_id} approve ho gaya aur link bhej diya gaya hai.")
 
+    elif data.startswith("adm_approve_2:"):
+        if user.id != ADMIN_ID:
+            return
+        target_user_id = int(data.split(":", 1)[1])
+        cancel_reminder_job(context, target_user_id)
+        admin_pending_reject.pop(ADMIN_ID, None)
+        admin_pending_approve_msg.pop(ADMIN_ID, None)
+
+        existing = orders.get(target_user_id)
+        if existing is None:
+            existing = {
+                "order_id": build_order_id(),
+                "amount": COURSE_PRICE,
+                "status": "approved_msg_sent",
+                "screenshot_id": None,
+                "wrong_amount": None,
+                "qr_msg_id": None,
+                "check_msg_id": None,
+                "screenshot_msg_id": None,
+                "status_msg_id": None,
+                "approve_msg_id": None,
+                "approve_custom_msg_id": None,
+                "last_reminder_msg_id": None,
+            }
+            orders[target_user_id] = existing
+
+        await safe_delete_message(context, target_user_id, existing.get("last_reminder_msg_id"))
+        existing["last_reminder_msg_id"] = None
+
+        sent_custom = await context.bot.send_message(
+            chat_id=target_user_id,
+            text=APPROVE_2_MESSAGE,
+        )
+        if sent_custom:
+            existing["approve_custom_msg_id"] = sent_custom.message_id
+
+        # 2 ghante baad auto-delete schedule karein
+        schedule_approved_cleanup(context, target_user_id)
+
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+
+        await query.message.reply_text(
+            f"✉️ Approve 2 msg user {target_user_id} ko bhej diya gaya hai (2 ghante baad auto-delete hoga; link ke liye /approve {target_user_id} use karein)."
+        )
+
     elif data.startswith("adm_reject:"):
         if user.id != ADMIN_ID:
             return
         target_user_id = int(data.split(":", 1)[1])
+        admin_pending_approve_msg.pop(ADMIN_ID, None)
         admin_pending_reject[ADMIN_ID] = target_user_id
         quick_buttons = [
             [
@@ -557,13 +743,46 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not msg or not msg.text:
         return
 
-    if user.id == ADMIN_ID and ADMIN_ID in admin_pending_reject:
+    if user.id == ADMIN_ID:
         text = msg.text.strip()
         if text.startswith("/"):
             return
-        target_user_id = admin_pending_reject.pop(ADMIN_ID)
-        await send_reject_to_user(context, target_user_id, text)
-        await msg.reply_text(f"🚫 User {target_user_id} ko reason bhej diya gaya:\n{text}")
+
+        if ADMIN_ID in admin_pending_approve_msg:
+            target_user_id = admin_pending_approve_msg.pop(ADMIN_ID)
+            try:
+                sent_custom = await context.bot.send_message(chat_id=target_user_id, text=text)
+                existing = orders.get(target_user_id)
+                if existing is None:
+                    existing = {
+                        "order_id": build_order_id(),
+                        "amount": COURSE_PRICE,
+                        "status": "approved_msg_sent",
+                        "screenshot_id": None,
+                        "wrong_amount": None,
+                        "qr_msg_id": None,
+                        "check_msg_id": None,
+                        "screenshot_msg_id": None,
+                        "status_msg_id": None,
+                        "approve_msg_id": None,
+                        "approve_custom_msg_id": None,
+                        "last_reminder_msg_id": None,
+                    }
+                    orders[target_user_id] = existing
+                if sent_custom:
+                    existing["approve_custom_msg_id"] = sent_custom.message_id
+                schedule_approved_cleanup(context, target_user_id)
+                await msg.reply_text(
+                    f"✅ User {target_user_id} ko custom msg bhej diya gaya (2 ghante baad auto-delete ho jayega):\n{text}"
+                )
+            except Exception as e:
+                await msg.reply_text(f"❌ Message bhejne mein error aaya: {e}")
+            return
+
+        if ADMIN_ID in admin_pending_reject:
+            target_user_id = admin_pending_reject.pop(ADMIN_ID)
+            await send_reject_to_user(context, target_user_id, text)
+            await msg.reply_text(f"🚫 User {target_user_id} ko reason bhej diya gaya:\n{text}")
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -599,35 +818,42 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not matched_exact and amounts:
         wrong_val = amounts[0]
 
-    if user.id not in orders:
-        orders[user.id] = {
-            "order_id": build_order_id(),
-            "amount": COURSE_PRICE,
-            "status": "under_review",
-            "screenshot_id": photo_file_id,
-            "wrong_amount": wrong_val,
-        }
-    else:
-        orders[user.id]["screenshot_id"] = photo_file_id
-        orders[user.id]["status"] = "under_review"
-        orders[user.id]["wrong_amount"] = wrong_val
-
-    awaiting_screenshot.discard(user.id)
+    existing_order = orders.get(user.id) or {}
+    order_id = existing_order.get("order_id") or build_order_id()
 
     if wrong_val is not None:
-        await msg.reply_text(build_wrong_amount_message(wrong_val))
+        status_msg = await msg.reply_text(build_wrong_amount_message(wrong_val))
     else:
-        await msg.reply_text(
+        status_msg = await msg.reply_text(
             "📸 Screenshot mil gaya! Admin verify karega — Check Payment dabate rahein."
         )
 
-    order_id = orders[user.id]["order_id"]
+    orders[user.id] = {
+        "order_id": order_id,
+        "amount": COURSE_PRICE,
+        "status": "under_review",
+        "screenshot_id": photo_file_id,
+        "wrong_amount": wrong_val,
+        "qr_msg_id": existing_order.get("qr_msg_id"),
+        "check_msg_id": existing_order.get("check_msg_id"),
+        "screenshot_msg_id": msg.message_id,
+        "status_msg_id": status_msg.message_id if status_msg else None,
+        "approve_msg_id": existing_order.get("approve_msg_id"),
+        "approve_custom_msg_id": existing_order.get("approve_custom_msg_id"),
+        "last_reminder_msg_id": existing_order.get("last_reminder_msg_id"),
+    }
+
+    awaiting_screenshot.discard(user.id)
+
     detected_str = f"₹{format_amount(amounts[0])}" if amounts else f"Manual check required (OCR: {HAS_OCR})"
     admin_kb = InlineKeyboardMarkup([
         [
             InlineKeyboardButton("✅ Approve", callback_data=f"adm_approve:{user.id}"),
+            InlineKeyboardButton("✉️ Approve 2", callback_data=f"adm_approve_2:{user.id}"),
+        ],
+        [
             InlineKeyboardButton("❌ Reject", callback_data=f"adm_reject:{user.id}"),
-        ]
+        ],
     ])
 
     await context.bot.send_photo(
